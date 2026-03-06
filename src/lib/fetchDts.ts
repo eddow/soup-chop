@@ -1,26 +1,39 @@
 import { readCached, writeCache } from './cache.js';
-import path, { posix } from 'node:path';
+import { posix } from 'node:path';
+import { isExactVersion } from './isExactVersion.js';
 
 const UNPKG_BASE = 'https://unpkg.com';
 
-const RE_EXPORT_FROM = /^export\s+(?:\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]/gm;
-const RE_IMPORT_STAR = /^import\s+\*\s+as\s+\w+\s+from\s+['"]([^'"]+)['"]/gm;
+const EXPORT_FROM_RE_SOURCE = '^export\\s+(?:\\*|\\{[^}]*\\})\\s+from\\s+[\'\"]([^\'\"]+)[\'\"]';
+const IMPORT_STAR_RE_SOURCE = '^import\\s+\\*\\s+as\\s+\\w+\\s+from\\s+[\'\"]([^\'\"]+)[\'\"]';
 
-async function fetchText(url: string, cacheKey: [string, string, string]): Promise<string> {
-  const cached = await readCached(...cacheKey);
-  if (cached !== null) return cached;
+function createSpecifierRegexes(): RegExp[] {
+  return [
+    new RegExp(EXPORT_FROM_RE_SOURCE, 'gm'),
+    new RegExp(IMPORT_STAR_RE_SOURCE, 'gm'),
+  ];
+}
+
+async function fetchText(url: string, cacheKey: [string, string, string] | null): Promise<string> {
+  if (cacheKey) {
+    const cached = await readCached(...cacheKey);
+    if (cached !== null) return cached;
+  }
 
   const res = await fetch(url);
   if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} — ${url}`);
 
   const content = await res.text();
-  await writeCache(...cacheKey, content);
+  if (cacheKey) {
+    await writeCache(...cacheKey, content);
+  }
   return content;
 }
 
 async function resolveTypesPath(pkg: string, version: string): Promise<string> {
+  const cacheVersion = isExactVersion(version) ? version : null;
   const pkgJsonUrl = `${UNPKG_BASE}/${pkg}@${version}/package.json`;
-  const raw = await fetchText(pkgJsonUrl, [pkg, version, 'package.json']);
+  const raw = await fetchText(pkgJsonUrl, cacheVersion ? [pkg, cacheVersion, 'package.json'] : null);
   const meta = JSON.parse(raw) as Record<string, unknown>;
 
   const typesField = (meta['types'] ?? meta['typings']) as string | undefined;
@@ -61,6 +74,7 @@ export function candidateDtsPaths(filePath: string): string[] {
 async function collectDts(
   pkg: string,
   version: string,
+  cacheVersion: string | null,
   filePath: string,
   visited: Set<string>,
   chunks: string[],
@@ -75,7 +89,7 @@ async function collectDts(
     const cacheKey = `dts__${candidate.replace(/\//g, '__')}`;
 
     try {
-      content = await fetchText(url, [pkg, version, cacheKey]);
+      content = await fetchText(url, cacheVersion ? [pkg, cacheVersion, cacheKey] : null);
       resolvedPath = candidate;
       break;
     } catch {
@@ -89,7 +103,7 @@ async function collectDts(
   chunks.push(content);
 
   const specifiers = new Set<string>();
-  for (const re of [RE_EXPORT_FROM, RE_IMPORT_STAR]) {
+  for (const re of createSpecifierRegexes()) {
     re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(content)) !== null) {
@@ -101,15 +115,16 @@ async function collectDts(
   await Promise.all(
     [...specifiers].map((spec) => {
       const resolved = resolveRelativePath(resolvedPath, spec);
-      return collectDts(pkg, version, resolved, visited, chunks);
+      return collectDts(pkg, version, cacheVersion, resolved, visited, chunks);
     }),
   );
 }
 
 export async function fetchDts(pkg: string, version: string): Promise<string> {
   const typesPath = await resolveTypesPath(pkg, version);
+  const cacheVersion = isExactVersion(version) ? version : null;
   const visited = new Set<string>();
   const chunks: string[] = [];
-  await collectDts(pkg, version, typesPath, visited, chunks);
+  await collectDts(pkg, version, cacheVersion, typesPath, visited, chunks);
   return chunks.join('\n');
 }

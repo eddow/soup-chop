@@ -1,13 +1,24 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
-import type { Heading, Text } from 'mdast';
+import type { Heading, PhrasingContent } from 'mdast';
 import type { TocEntry } from './types.js';
 
+function hasPhrasingChildren(node: PhrasingContent): node is PhrasingContent & { children: PhrasingContent[] } {
+  return 'children' in node && Array.isArray(node.children);
+}
+
+function phrasingText(node: PhrasingContent): string {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    return node.value;
+  }
+  if (hasPhrasingChildren(node)) {
+    return node.children.map((child) => phrasingText(child)).join('');
+  }
+  return '';
+}
+
 function headingText(node: Heading): string {
-  return node.children
-    .filter((c): c is Text => c.type === 'text')
-    .map((c) => c.value)
-    .join('');
+  return node.children.map((child) => phrasingText(child)).join('');
 }
 
 function buildPath(stack: { depth: number; title: string }[], current: { depth: number; title: string }): string {

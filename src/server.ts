@@ -1,9 +1,11 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { fetchReadme } from './lib/fetchReadme.js';
-import { extractToc } from './lib/extractToc.js';
+import { fetchMarkdownFile, fetchReadme } from './lib/fetchReadme.js';
+import { discoverSources } from './lib/discoverSources.js';
 import { getTopic } from './lib/getTopic.js';
+import { searchDocs } from './lib/searchDocs.js';
+import { buildDocumentTocEntries, buildPackageTocEntries, resolveTopicSelection } from './lib/tocUtils.js';
 import { fetchDts } from './lib/fetchDts.js';
 import { extractApiRef, extractDeclaration } from './lib/extractApiRef.js';
 import { compareTocs } from './lib/compareVersions.js';
@@ -14,25 +16,70 @@ export function createServer(): McpServer {
     version: '1.0.0',
   });
 
+  server.registerResource(
+    'capabilities',
+    'soup-chop://capabilities',
+    {
+      title: 'soup-chop capabilities',
+      description: 'Overview of the soup-chop MCP surface and the recommended tool-first workflow.',
+      mimeType: 'text/plain',
+    },
+    async () => ({
+      contents: [
+        {
+          uri: 'soup-chop://capabilities',
+          text: [
+            'soup-chop is a tool-first MCP server for version-accurate NPM documentation.',
+            '',
+            'Main tools:',
+            '- search_docs: ranked cross-document discovery over README.md, doc/, docs/, and a narrow top-level markdown allowlist.',
+            '- get_toc: package-wide TOC when origin is omitted, or single-document TOC when origin is provided.',
+            '- get_topic: fetch a section or whole document via topic_id, or via path plus optional origin.',
+            '- get_api_ref / get_declaration: inspect published TypeScript declarations.',
+            '- compare_versions: diff documentation structure between two package versions.',
+            '',
+            'Recommended flow:',
+            '1. Call search_docs when you do not know the exact section yet.',
+            '2. Use the returned topicId directly with get_topic, or inspect the document with get_toc(origin).',
+            '3. Use get_api_ref / get_declaration for exact type-level answers.',
+            '',
+            'Current search behavior: lexical ranking is optimized for English tokenization today.',
+          ].join('\n'),
+        },
+      ],
+    }),
+  );
+
   server.registerTool(
     'get_toc',
     {
       description:
-        'Returns a structured table of contents (headings tree) for an NPM package README. ' +
-        'Use this to discover what topics are documented before requesting specific sections.',
+        'Returns a structured table of contents for an NPM package markdown corpus or a specific markdown doc. ' +
+        'Omit origin for a package-wide multi-document TOC, or pass origin to inspect one non-README doc directly.',
       inputSchema: {
         package: z.string().describe('NPM package name (e.g., "zod", "express")'),
         version: z.string().describe('NPM version string: exact version or published dist-tag (e.g., "3.23.8", "latest")'),
+        origin: z.string().optional().describe('Optional markdown source path from search_docs (e.g., "docs/faq.md" or "CHANGELOG.md"). Omit it for a package-wide TOC.'),
       },
     },
-    async ({ package: pkg, version }) => {
-      const readme = await fetchReadme(pkg, version);
-      const entries = extractToc(readme);
+    async ({ package: pkg, version, origin }) => {
+      const response = origin
+        ? {
+            package: pkg,
+            version,
+            origin,
+            entries: buildDocumentTocEntries(await fetchMarkdownFile(pkg, version, origin), origin),
+          }
+        : {
+            package: pkg,
+            version,
+            entries: buildPackageTocEntries(await discoverSources(pkg, version)),
+          };
       return {
         content: [
           {
             type: 'text' as const,
-            text: JSON.stringify({ package: pkg, version, entries }, null, 2),
+            text: JSON.stringify(response, null, 2),
           },
         ],
       };
@@ -43,22 +90,51 @@ export function createServer(): McpServer {
     'get_topic',
     {
       description:
-        'Returns the raw markdown content for a specific section of an NPM package README. ' +
-        'Use get_toc first to discover available paths, then call this with the exact path string.',
+        'Returns the raw markdown content for a specific section of an NPM package markdown doc. ' +
+        'Use get_toc or search_docs first to discover the exact section path, and pass origin or topic_id when the section comes from a non-README doc.',
       inputSchema: {
         package: z.string().describe('NPM package name (e.g., "zod", "express")'),
         version: z.string().describe('NPM version string: exact version or published dist-tag (e.g., "3.23.8", "latest")'),
-        path: z.string().describe('Section path from get_toc (e.g., "Installation" or "API/Methods/parse")'),
+        path: z.string().optional().describe('Section path from get_toc (e.g., "Installation" or "API/Methods/parse")'),
+        origin: z.string().optional().describe('Optional markdown source path from search_docs (e.g., "docs/faq.md" or "API.md"). Defaults to README.md'),
+        topic_id: z.string().optional().describe('Stable topic identifier from search_docs or aggregated get_toc (e.g., "README.md#Installation" or "CHANGELOG.md").'),
       },
     },
-    async ({ package: pkg, version, path }) => {
-      const readme = await fetchReadme(pkg, version);
-      const content = getTopic(readme, path);
+    async ({ package: pkg, version, path, origin, topic_id }) => {
+      const selection = resolveTopicSelection(path, origin, topic_id);
+      const markdown = await fetchMarkdownFile(pkg, version, selection.origin);
+      const content = getTopic(markdown, selection.path, selection.origin);
       return {
         content: [
           {
             type: 'text' as const,
             text: content,
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'search_docs',
+    {
+      description:
+        'Searches README and package-local markdown docs for an NPM package using local lexical ranking. ' +
+        'Use this when you have keywords or a natural-language question but do not know the exact section path yet.',
+      inputSchema: {
+        package: z.string().describe('NPM package name (e.g., "zod", "express")'),
+        version: z.string().describe('NPM version string: exact version or published dist-tag (e.g., "3.23.8", "latest")'),
+        query: z.string().describe('Keywords or natural-language search query (e.g., "track state changes")'),
+        limit: z.number().int().min(1).max(20).optional().describe('Maximum number of ranked results to return (default: 5)'),
+      },
+    },
+    async ({ package: pkg, version, query, limit }) => {
+      const results = await searchDocs(pkg, version, query, limit ?? 5);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify(results, null, 2),
           },
         ],
       };

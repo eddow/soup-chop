@@ -16,6 +16,7 @@
   <a href="#available-tools">Tools</a> •
   <a href="#how-it-works">How It Works</a> •
   <a href="#configuration">Configuration</a> •
+  <a href="#for-library-authors">For Library Authors</a> •
   <a href="#examples">Examples</a> •
   <a href="#faq">FAQ</a>
 </p>
@@ -78,33 +79,50 @@ automatic file-based configuration on your current platform.
 ```bash
 npx soup-chop configure windsurf
 npx soup-chop configure cursor
+npx soup-chop configure cursor --project
+npx soup-chop configure vscode-copilot
+npx soup-chop configure firebase-studio
+npx soup-chop configure cursor --project --dry-run
+npx soup-chop configure cursor --print
+npx soup-chop configure cursor --project --local-build --dry-run
 ```
 
-On Linux today, those are the auto-config targets exposed by `soup-chop help`.
+Use `--project` or `--global` when a client supports more than one writable scope. Without a flag, `soup-chop` uses that client's default writable scope.
+
+On Linux today, the exact auto-config targets exposed by `soup-chop help` depend on the current platform and writable config paths.
 On macOS and Windows, Claude Desktop is also documented and may become auto-configurable when its stable config path is available on that platform.
 
-On supported clients, this writes the equivalent of:
+For a non-mutating preview, use:
 
-```json
-{
-  "mcpServers": {
-    "soup-chop": {
-      "command": "npx",
-      "args": ["soup-chop", "serve"]
-    }
-  }
-}
+```bash
+npx soup-chop configure cursor --project --dry-run
+npx soup-chop configure vscode-copilot --dry-run
 ```
 
-Then restart your AI client. You should see `soup-chop` listed as an available MCP server with its tools.
+ To print only the config snippet for copy-paste workflows, use:
 
-If you're unsure what the current build supports on your machine, run:
+ ```bash
+ npx soup-chop configure cursor --print
+ npx soup-chop configure vscode-copilot --print
+ ```
+
+ To generate config for an unpublished local build instead of `npx soup-chop serve`, use:
+
+ ```bash
+ npx soup-chop configure cursor --project --local-build --dry-run
+ npx soup-chop configure cursor --local-build
+ ```
+
+ This emits `node /abs/path/to/dist/index.js serve` using the current working directory as the local build root.
+
+ If you're unsure what the current build supports on your machine, run:
 
 ```bash
 npx soup-chop help
+npx soup-chop clients --json
 ```
 
-The help output includes the exact auto-config client IDs available on the current platform.
+ The help output includes the exact auto-config client IDs available on the current platform. `clients --json` emits the same client matrix as structured JSON for setup scripts and tooling.
 
 ### Option 5 — Manual configuration matrix
 
@@ -114,18 +132,20 @@ The ecosystem is moving quickly, so `soupChop` documents both implemented auto-c
 | :----- | :----- | :---- | :-------------------------- | :---- |
 | Claude Desktop | Auto-config on macOS and Windows | Global | macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`<br>Windows: `%APPDATA%\Claude\claude_desktop_config.json` | Official MCP docs expose this file via Claude > Settings > Developer > Edit Config; Linux remains documented-only in CLI output |
 | Claude Code | Documented | Project / user | `claude mcp add soup-chop npx -- soup-chop serve` | Official docs favor CLI / plugin flows rather than direct file editing |
-| Cursor | Auto-config | Global | `~/.cursor/mcp.json` | Official docs also support project-local `.cursor/mcp.json` |
+| Cursor | Auto-config | Global / project | Global: `~/.cursor/mcp.json`<br>Project: `.cursor/mcp.json` | Use `npx soup-chop configure cursor` for the global file or `npx soup-chop configure cursor --project` for the project file |
 | Windsurf | Auto-config | Global | `~/.codeium/windsurf/mcp_config.json` | Official docs also expose MCP management from the MCP Marketplace / Settings UI |
 | Antigravity | Documented | UI-managed | Agent pane → `MCP Servers` / `MCP Store` / `View raw config` | Official docs describe the flow but do not publish a stable file path |
 | Cline | Documented | UI-managed | MCP Servers icon → Configure MCP Servers → `cline_mcp_settings.json` | Official docs expose the config file through the UI |
-| VS Code Copilot | Documented | Project / user | Project: `.vscode/mcp.json`<br>User: VS Code user settings under `mcp.servers` | Uses `servers` rather than `mcpServers` |
+| VS Code Copilot | Auto-config | Project / user | Project: `.vscode/mcp.json`<br>User: VS Code user settings under `mcp.servers` | `soup-chop` writes the project file today; the user-settings path remains manual. Uses `servers` rather than `mcpServers` |
 | Gemini CLI | Documented | Project / user | Project: `.gemini/settings.json`<br>User: `~/.gemini/settings.json` | Same JSON shape as other `mcpServers` clients |
 | Gemini Code Assist | Documented | Project / user | Project: `.gemini/settings.json`<br>User: `~/.gemini/settings.json` | Shares Gemini CLI config format |
-| Firebase Studio | Documented | Project | `.idx/mcp.json` | Project-local MCP config |
+| Firebase Studio | Auto-config | Project | `.idx/mcp.json` | `soup-chop` writes the project-local MCP config directly |
 
 ### Option 6 — Manual snippets by client
 
-The `configure` command accepts a few convenience aliases, for example `claude`, `copilot`, and `firebase`, but it will only auto-configure clients with a stable writable config path on the current platform.
+ The `configure` command accepts a few convenience aliases, for example `claude`, `copilot`, and `firebase`, and it supports explicit `--project` / `--global` scope selection when a client exposes more than one writable file target. Use `--dry-run` to preview the resolved file and merged JSON, `--print` to emit just the minimal snippet, or `--local-build` to point the config at the local built `dist/index.js` entrypoint.
+
+ When `configure` cannot write a client automatically, it now reports the documented target and points you back to `soup-chop clients` for the full matrix instead of failing with a generic message.
 
 #### Claude Desktop / Cursor / Windsurf / Gemini / Firebase Studio
 
@@ -174,12 +194,21 @@ If Antigravity exposes raw JSON editing in your current build, use the same `mcp
 
 ## Available Tools
 
+The server is primarily tool-oriented, but it also exposes a small capability
+resource at `soup-chop://capabilities` so MCP clients that inspect resources
+have a useful entry point.
+
 ### `get_toc`
 
 > **Discover what's in the documentation.**
 
-Returns a structured table of contents for a package's README — headings, their
-hierarchy, and the line ranges they cover.
+Returns a structured table of contents for a package's markdown docs.
+
+Without `origin`, it returns a package-wide multi-document TOC that includes
+synthetic file-root entries such as `README.md`, `CHANGELOG.md`, or
+`docs/faq.md`.
+
+With `origin`, it returns the TOC for a single markdown document.
 
 **Parameters:**
 
@@ -187,6 +216,7 @@ hierarchy, and the line ranges they cover.
 | :-------- | :------- | :------- | :------------------------------------- |
 | `package` | `string` | Yes      | NPM package name (e.g., `"express"`)   |
 | `version` | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"4.18.2"`, `"latest"`) |
+| `origin`  | `string` | No       | Markdown source path from `search_docs` such as `"docs/faq.md"` or `"CHANGELOG.md"` |
 
 **Example call:**
 
@@ -204,40 +234,52 @@ hierarchy, and the line ranges they cover.
 
 ```json
 {
-  "package": "zod",
-  "version": "3.23.8",
+  "package": "axios",
+  "version": "1.6.7",
   "entries": [
     {
-      "depth": 1,
-      "title": "Zod",
-      "path": "Zod",
+      "depth": 0,
+      "title": "README.md",
+      "path": "README.md",
       "startLine": 1,
-      "endLine": 14
+      "endLine": 1648,
+      "origin": "README.md",
+      "topicId": "README.md"
     },
     {
       "depth": 2,
-      "title": "Introduction",
-      "path": "Zod/Introduction",
-      "startLine": 15,
-      "endLine": 42
+      "title": "Request Config",
+      "path": "Request Config",
+      "startLine": 386,
+      "endLine": 634,
+      "origin": "README.md",
+      "topicId": "README.md#Request Config"
     },
     {
-      "depth": 2,
-      "title": "Installation",
-      "path": "Zod/Installation",
-      "startLine": 43,
-      "endLine": 78
+      "depth": 0,
+      "title": "CHANGELOG.md",
+      "path": "CHANGELOG.md",
+      "startLine": 1,
+      "endLine": 205,
+      "origin": "CHANGELOG.md",
+      "topicId": "CHANGELOG.md"
     }
   ]
 }
 ```
 
+When you already know the document you want, pass `origin` to get just that
+document's headings.
+
 ### `get_topic`
 
 > **Read a specific section.**
 
-Fetches the raw Markdown content for a single section identified by its path
-from `get_toc`.
+Fetches the raw Markdown content for a specific section or whole markdown
+document.
+
+You can identify the target either with `topic_id`, or with `path` plus an
+optional `origin`.
 
 **Parameters:**
 
@@ -245,7 +287,81 @@ from `get_toc`.
 | :-------- | :------- | :------- | :------------------------------------------------------- |
 | `package` | `string` | Yes      | NPM package name                                         |
 | `version` | `string` | Yes      | NPM version string: exact version or published dist-tag   |
-| `path`    | `string` | Yes      | Section path from `get_toc` (e.g., `"Zod/Installation"`) |
+| `path`    | `string` | No       | Section path from `get_toc` (e.g., `"Zod/Installation"`) |
+| `origin`  | `string` | No       | Markdown source path from `search_docs` such as `"docs/faq.md"` or `"CHANGELOG.md"` |
+| `topic_id`| `string` | No       | Stable topic identifier from `search_docs` or aggregated `get_toc` |
+
+**Example call using `topic_id`:**
+
+```json
+{
+  "name": "get_topic",
+  "arguments": {
+    "package": "zod",
+    "version": "3.23.8",
+    "topic_id": "README.md#Coercion for primitives"
+  }
+}
+```
+
+### `search_docs`
+
+> **Search package docs when you do not know the exact section yet.**
+
+Searches `README.md`, package-local markdown under `doc/` and `docs/`, and a
+small allowlist of top-level markdown docs such as `API.md`, `FAQ.md`,
+`MIGRATING.md`, `UPGRADING.md`, `CHANGELOG.md`, and `CONTRIBUTING.md`.
+
+Results are ranked lexically and return the source origin, section path, line
+ranges, a stable `topicId`, and a short preview so the caller can follow up
+with `get_toc` or `get_topic`.
+
+**Current language support:** search is currently optimized for **English**
+tokenization and ranking.
+
+**TODO:** add better Chinese / broader CJK tokenization and ranking support.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                             |
+| :-------- | :------- | :------- | :---------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                        |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                 |
+| `query`   | `string` | Yes      | Keyword query or natural-language question                              |
+| `limit`   | `number` | No       | Maximum number of ranked results to return, from `1` to `20`, default `5` |
+
+**Example call:**
+
+```json
+{
+  "name": "search_docs",
+  "arguments": {
+    "package": "zod",
+    "version": "3.23.8",
+    "query": "coercion schema parsing",
+    "limit": 3
+  }
+}
+```
+
+**Example follow-up flow:**
+
+1. Call `search_docs` to find likely sections.
+2. If needed, call `get_toc` with the returned `origin` to inspect that doc's structure.
+3. Call `get_topic` with the returned `topicId`, or with the returned `path` and `origin`, to fetch the exact section.
+
+### `soup-chop://capabilities`
+
+> **Quick MCP entry point for resource-oriented clients.**
+
+If your client starts by listing resources, `soup-chop://capabilities` explains
+the server surface and points you toward the recommended tool-first flow.
+
+Use it to discover:
+
+- the main tools
+- the recommended `search_docs` -> `get_toc` / `get_topic` flow
+- the current English-first search behavior
 
 ### `get_api_ref`
 
@@ -373,6 +489,50 @@ Cache is organized as:
 ```
 
 To clear the cache, simply delete the directory.
+
+---
+
+## For Library Authors
+
+`soupChop` is designed to work with ordinary package docs. You do not need a special integration, custom metadata, or an MCP-specific format.
+
+That said, some documentation patterns make retrieval much more reliable for both humans and AI agents:
+
+### Best Practices for Library Authors
+
+#### Use Clear, Specific Headings
+
+Prefer headings like `Authentication`, `Error Handling`, `Transactions`, or `React Integration` over vague titles like `Advanced` or `More`. Section-based retrieval works best when the heading already says what problem the section solves.
+
+#### Keep Sections Focused
+
+One section should usually answer one question well. Very large umbrella sections are harder to retrieve precisely than several smaller, well-named sections.
+
+#### Document Important Concepts in Prose, Not Only in Examples
+
+Short narrative explanations help retrieval and ranking much more than code alone. Keep examples, but explain what they demonstrate and when to use them.
+
+#### Use Stable Terminology Consistently
+
+If the product uses terms like `schema`, `resolver`, `adapter`, or `provider`, prefer one canonical term and reuse it throughout the docs. Synonym drift makes both human search and automated retrieval weaker.
+
+#### Publish Package-Local Markdown When It Matters
+
+`README.md` is a strong default, but additional docs such as `docs/*.md`, `API.md`, `FAQ.md`, or `MIGRATING.md` make specialized topics easier to isolate. Migration guides, upgrade notes, and troubleshooting docs are especially valuable.
+
+#### Separate Version-Sensitive Material Clearly
+
+If behavior changed in `v2`, say so explicitly in the relevant section. Dedicated upgrade or breaking-change sections are easier to retrieve than scattered notes.
+
+#### Include Exact Names and Signatures Where Possible
+
+Mention real option names, config keys, CLI flags, and exported identifiers. Precise tokens help users, search, and AI agents converge on the right section faster.
+
+#### Prefer Descriptive Links and Filenames
+
+`docs/authentication.md` and `docs/error-handling.md` are more useful than opaque file names. Good filenames also make multi-document corpora easier to navigate.
+
+A good rule of thumb is simple: write docs so that a person can jump straight to the answer from the table of contents alone. If that works well for a human, it usually works well for `soupChop` too.
 
 ---
 

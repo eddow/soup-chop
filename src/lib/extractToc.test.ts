@@ -59,4 +59,12 @@ describe('extractToc', () => {
 
     assert.equal(toc[3].path, 'A/A.2');
   });
+
+  it('keeps inline code and links in heading text', () => {
+    const md = ['# Root', '## API `parse` [guide](https://example.com)'].join('\n');
+    const toc = extractToc(md);
+
+    assert.equal(toc[1].title, 'API parse guide');
+    assert.equal(toc[1].path, 'Root/API parse guide');
+  });
 });

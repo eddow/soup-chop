@@ -1,6 +1,8 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+
+export type ClientConfigScope = 'global' | 'project';
 
 export interface McpServerConfig {
   command: string;
@@ -13,15 +15,46 @@ export interface SoupChopClient {
   name: string;
   status: 'implemented' | 'documented' | 'planned';
   configPath?: string;
-  scope?: 'global' | 'project' | 'ui';
+  globalConfigPath?: string;
+  projectConfigPath?: string;
+  scope?: ClientConfigScope | 'ui';
   notes: string;
   format: 'mcpServers' | 'servers' | 'manual';
+}
+
+export interface ConfigureOptions {
+  scope?: ClientConfigScope;
+  cwd?: string;
+  localBuild?: boolean;
 }
 
 export interface ConfigureResult {
   client: SoupChopClient;
   path: string;
   created: boolean;
+}
+
+export interface PreparedConfig {
+  client: SoupChopClient;
+  path: string;
+  created: boolean;
+  root: Record<string, unknown>;
+  content: string;
+}
+
+export type ClientMode = 'auto-config' | 'implemented elsewhere' | 'documented' | 'planned';
+
+export interface ClientListEntry {
+  id: string;
+  name: string;
+  status: SoupChopClient['status'];
+  mode: ClientMode;
+  format: SoupChopClient['format'];
+  supportedScopes: ClientConfigScope[];
+  defaultScope: ClientConfigScope | null;
+  displayPath: string;
+  resolvedPath: string | null;
+  notes: string;
 }
 
 const CLIENT_ALIASES: Record<string, string> = {
@@ -45,10 +78,21 @@ const CLIENT_ALIASES: Record<string, string> = {
   'firebase-studio': 'firebase-studio',
 };
 
-const SOUP_CHOP_SERVER: McpServerConfig = {
+const DEFAULT_SOUP_CHOP_SERVER: McpServerConfig = {
   command: 'npx',
   args: ['soup-chop', 'serve'],
 };
+
+function buildSoupChopServer(options: ConfigureOptions = {}): McpServerConfig {
+  if (!options.localBuild) {
+    return DEFAULT_SOUP_CHOP_SERVER;
+  }
+
+  return {
+    command: 'node',
+    args: [resolve(options.cwd ?? process.cwd(), 'dist', 'index.js'), 'serve'],
+  };
+}
 
 export const CLIENTS: SoupChopClient[] = [
   {
@@ -65,6 +109,7 @@ export const CLIENTS: SoupChopClient[] = [
     name: 'Cursor',
     status: 'implemented',
     configPath: '~/.cursor/mcp.json',
+    projectConfigPath: '.cursor/mcp.json',
     scope: 'global',
     notes: 'Official docs also support per-project .cursor/mcp.json.',
     format: 'mcpServers',
@@ -104,7 +149,7 @@ export const CLIENTS: SoupChopClient[] = [
   {
     id: 'vscode-copilot',
     name: 'VS Code Copilot',
-    status: 'documented',
+    status: 'implemented',
     configPath: '.vscode/mcp.json',
     scope: 'project',
     notes: 'Official docs support project .vscode/mcp.json or user settings under mcp.servers.',
@@ -131,7 +176,7 @@ export const CLIENTS: SoupChopClient[] = [
   {
     id: 'firebase-studio',
     name: 'Firebase Studio',
-    status: 'documented',
+    status: 'implemented',
     configPath: '.idx/mcp.json',
     scope: 'project',
     notes: 'Official docs use a project-local .idx/mcp.json file.',
@@ -143,19 +188,127 @@ function expandHome(path: string): string {
   return path.startsWith('~/') ? join(homedir(), path.slice(2)) : path;
 }
 
-export function resolveClientConfigPath(client: SoupChopClient): string | null {
+function resolvePathForScope(path: string, scope: ClientConfigScope, cwd: string): string {
+  if (path.startsWith('~/')) {
+    return expandHome(path);
+  }
+  if (scope === 'project' && !isAbsolute(path)) {
+    return join(cwd, path);
+  }
+  return path;
+}
+
+function resolveClaudeDesktopConfigPath(scope: ClientConfigScope): string | null {
+  if (scope !== 'global') {
+    return null;
+  }
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
+  }
+  if (process.platform === 'win32') {
+    const appData = process.env['APPDATA'];
+    return appData ? join(appData, 'Claude', 'claude_desktop_config.json') : null;
+  }
+  return null;
+}
+
+export function getClientConfigScopes(client: SoupChopClient): ClientConfigScope[] {
+  const scopes = new Set<ClientConfigScope>();
+  if (client.scope === 'global' && client.configPath) {
+    scopes.add('global');
+  }
+  if (client.scope === 'project' && client.configPath) {
+    scopes.add('project');
+  }
+  if (client.globalConfigPath) {
+    scopes.add('global');
+  }
+  if (client.projectConfigPath) {
+    scopes.add('project');
+  }
   if (client.id === 'claude-desktop') {
-    if (process.platform === 'darwin') {
-      return join(homedir(), 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
-    }
-    if (process.platform === 'win32') {
-      const appData = process.env['APPDATA'];
-      return appData ? join(appData, 'Claude', 'claude_desktop_config.json') : null;
-    }
+    scopes.add('global');
+  }
+  return [...scopes];
+}
+
+function getDefaultClientConfigScope(client: SoupChopClient): ClientConfigScope | null {
+  if (client.scope === 'global' || client.scope === 'project') {
+    return client.scope;
+  }
+  const [first] = getClientConfigScopes(client);
+  return first ?? null;
+}
+
+function getDocumentedClientTargets(client: SoupChopClient): string[] {
+  const targets = new Set<string>();
+  if (client.configPath) {
+    targets.add(client.configPath);
+  }
+  if (client.globalConfigPath) {
+    targets.add(client.globalConfigPath);
+  }
+  if (client.projectConfigPath) {
+    targets.add(client.projectConfigPath);
+  }
+  return [...targets];
+}
+
+function getClientDisplayPath(client: SoupChopClient, options: ConfigureOptions = {}): string {
+  return resolveClientConfigPath(client, options) ?? getDocumentedClientTargets(client)[0] ?? 'UI-managed';
+}
+
+export function getClientMode(client: SoupChopClient, options: ConfigureOptions = {}): ClientMode {
+  if (client.status === 'implemented' && resolveClientConfigPath(client, options) !== null) {
+    return 'auto-config';
+  }
+  if (client.status === 'implemented') {
+    return 'implemented elsewhere';
+  }
+  return client.status;
+}
+
+export function listClientEntries(options: ConfigureOptions = {}): ClientListEntry[] {
+  return CLIENTS.map((client) => ({
+    id: client.id,
+    name: client.name,
+    status: client.status,
+    mode: getClientMode(client, options),
+    format: client.format,
+    supportedScopes: getClientConfigScopes(client),
+    defaultScope: getDefaultClientConfigScope(client),
+    displayPath: getClientDisplayPath(client, options),
+    resolvedPath: resolveClientConfigPath(client, options),
+    notes: client.notes,
+  }));
+}
+
+export function getClientSetupGuidance(client: SoupChopClient, options: ConfigureOptions = {}): string {
+  const entry = listClientEntries(options).find((candidate) => candidate.id === client.id);
+  const targets = getDocumentedClientTargets(client);
+  const targetText = targets.length > 0 ? targets.join(', ') : entry?.displayPath ?? 'UI-managed';
+  return `Documented target: ${targetText}. ${client.notes} See \`soup-chop clients\` for the full client matrix.`;
+}
+
+export function resolveClientConfigPath(client: SoupChopClient, options: ConfigureOptions = {}): string | null {
+  const scope = options.scope ?? getDefaultClientConfigScope(client);
+  if (!scope) {
     return null;
   }
 
-  return client.configPath ? expandHome(client.configPath) : null;
+  if (client.id === 'claude-desktop') {
+    return resolveClaudeDesktopConfigPath(scope);
+  }
+
+  const template = scope === 'global'
+    ? client.globalConfigPath ?? (client.scope === 'global' ? client.configPath : undefined)
+    : client.projectConfigPath ?? (client.scope === 'project' ? client.configPath : undefined);
+
+  if (!template) {
+    return null;
+  }
+
+  return resolvePathForScope(template, scope, options.cwd ?? process.cwd());
 }
 
 function normalizeClientId(input: string): string {
@@ -167,9 +320,34 @@ export function resolveClient(input: string): SoupChopClient {
   const id = normalizeClientId(input);
   const client = CLIENTS.find((entry) => entry.id === id);
   if (!client) {
-    throw new Error(`Unknown client: "${input}"`);
+    throw new Error(`Unknown client: "${input}". Run \`soup-chop clients\` to see supported client IDs.`);
   }
   return client;
+}
+
+function getSupportedScopeOrThrow(client: SoupChopClient, requestedScope?: ClientConfigScope): ClientConfigScope {
+  if (!requestedScope) {
+    const defaultScope = getDefaultClientConfigScope(client);
+    if (defaultScope) {
+      return defaultScope;
+    }
+    if (client.format === 'manual') {
+      throw new Error(`Client ${client.name} is documented but not file-configurable automatically. ${getClientSetupGuidance(client)}`);
+    }
+    throw new Error(`Client ${client.name} is not auto-configurable on this platform. ${getClientSetupGuidance(client)}`);
+  }
+
+  const supportedScopes = getClientConfigScopes(client);
+  if (supportedScopes.includes(requestedScope)) {
+    return requestedScope;
+  }
+
+  const supported = supportedScopes.length > 0 ? supportedScopes.join(', ') : 'none';
+  const suggestedScope = getDefaultClientConfigScope(client);
+  const suggestion = suggestedScope
+    ? ` Try \`soup-chop configure ${client.id}${suggestedScope === 'project' ? ' --project' : ' --global'}\` or omit the scope.`
+    : '';
+  throw new Error(`Client ${client.name} does not support ${requestedScope} configuration. Supported scopes: ${supported}.${suggestion} ${getClientSetupGuidance(client)}`);
 }
 
 function parseJsonObject(content: string): Record<string, unknown> {
@@ -180,9 +358,45 @@ function parseJsonObject(content: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
-export function buildConfiguredRoot(root: Record<string, unknown>, client: SoupChopClient): Record<string, unknown> {
+export async function configureClient(id: string, options: ConfigureOptions = {}): Promise<ConfigureResult> {
+  const prepared = await prepareClientConfig(id, options);
+
+  await mkdir(dirname(prepared.path), { recursive: true });
+  await writeFile(prepared.path, prepared.content, 'utf8');
+
+  return {
+    client: prepared.client,
+    path: prepared.path,
+    created: prepared.created,
+  };
+}
+
+export async function prepareClientConfig(id: string, options: ConfigureOptions = {}): Promise<PreparedConfig> {
+  const client = resolveClient(id);
+  const scope = getSupportedScopeOrThrow(client, options.scope);
+  const path = resolveClientConfigPath(client, { ...options, scope });
+  if (!path) {
+    throw new Error(`Client ${client.name} does not expose a stable file path for automatic configuration`);
+  }
+  const { root, existed } = await readConfig(path);
+  const updated = buildConfiguredRoot(root, client, options);
+
+  return {
+    client,
+    path,
+    created: !existed,
+    root: updated,
+    content: `${JSON.stringify(updated, null, 2)}\n`,
+  };
+}
+
+export function buildConfigSnippet(client: SoupChopClient, options: ConfigureOptions = {}): Record<string, unknown> {
+  return buildConfiguredRoot({}, client, options);
+}
+
+export function buildConfiguredRoot(root: Record<string, unknown>, client: SoupChopClient, options: ConfigureOptions = {}): Record<string, unknown> {
   if (client.format === 'manual') {
-    throw new Error(`Client ${client.name} is documented but not file-configurable automatically`);
+    throw new Error(`Client ${client.name} is documented but not file-configurable automatically. ${getClientSetupGuidance(client, options)}`);
   }
 
   const key = client.format;
@@ -191,50 +405,30 @@ export function buildConfiguredRoot(root: Record<string, unknown>, client: SoupC
     ? { ...(existing as Record<string, unknown>) }
     : {};
 
-  servers['soup-chop'] = SOUP_CHOP_SERVER;
+  servers['soup-chop'] = buildSoupChopServer(options);
   return { ...root, [key]: servers };
 }
 
-async function readConfig(path: string): Promise<Record<string, unknown>> {
+async function readConfig(path: string): Promise<{ root: Record<string, unknown>; existed: boolean }> {
   try {
     const content = await readFile(path, 'utf8');
-    return parseJsonObject(content);
+    return { root: parseJsonObject(content), existed: true };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return {};
+      return { root: {}, existed: false };
     }
     throw error;
   }
-}
-
-export async function configureClient(id: string): Promise<ConfigureResult> {
-  const client = resolveClient(id);
-  const path = resolveClientConfigPath(client);
-  if (!path) {
-    throw new Error(`Client ${client.name} does not expose a stable file path for automatic configuration`);
-  }
-  const root = await readConfig(path);
-  const hadFile = Object.keys(root).length > 0;
-  const updated = buildConfiguredRoot(root, client);
-
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
-
-  return {
-    client,
-    path,
-    created: !hadFile,
-  };
 }
 
 export function listClients(): SoupChopClient[] {
   return CLIENTS;
 }
 
-export function getSupportedAutoConfigClients(): SoupChopClient[] {
-  return CLIENTS.filter((client) => client.status === 'implemented' && resolveClientConfigPath(client) !== null);
+export function getSupportedAutoConfigClients(options: ConfigureOptions = {}): SoupChopClient[] {
+  return CLIENTS.filter((client) => getClientMode(client, options) === 'auto-config');
 }
 
-export function getSupportedAutoConfigClientIds(): string[] {
-  return getSupportedAutoConfigClients().map((client) => client.id);
+export function getSupportedAutoConfigClientIds(options: ConfigureOptions = {}): string[] {
+  return getSupportedAutoConfigClients(options).map((client) => client.id);
 }

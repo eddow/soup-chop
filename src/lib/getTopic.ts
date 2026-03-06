@@ -1,7 +1,11 @@
 import { extractToc } from './extractToc.js';
 import type { TocEntry } from './types.js';
 
-export function getTopic(markdown: string, path: string): string {
+export function getTopic(markdown: string, path: string, documentPath?: string): string {
+  if (documentPath === path) {
+    return markdown.trim();
+  }
+
   const entries = extractToc(markdown);
   const entry = entries.find((e) => e.path === path);
 

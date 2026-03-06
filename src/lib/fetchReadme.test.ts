@@ -1,6 +1,20 @@
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { fetchReadme } from './fetchReadme.js';
+import { fetchMarkdownFile, fetchReadme, markdownCacheFile, normalizeMarkdownOrigin } from './fetchReadme.js';
+
+describe('normalizeMarkdownOrigin', () => {
+  it('strips leading slashes and defaults to README.md', () => {
+    assert.equal(normalizeMarkdownOrigin('/docs/faq.md'), 'docs/faq.md');
+    assert.equal(normalizeMarkdownOrigin(''), 'README.md');
+  });
+});
+
+describe('markdownCacheFile', () => {
+  it('uses README.md directly and namespaces non-readme files', () => {
+    assert.equal(markdownCacheFile('README.md'), 'README.md');
+    assert.equal(markdownCacheFile('docs/faq.md'), 'source__docs__faq.md');
+  });
+});
 
 describe('fetchReadme', () => {
   it('fetches a known package README', async () => {
@@ -28,5 +42,13 @@ describe('fetchReadme', () => {
         return true;
       },
     );
+  });
+});
+
+describe('fetchMarkdownFile', () => {
+  it('fetches a known non-readme markdown file', async () => {
+    const content = await fetchMarkdownFile('axios', '1.6.7', 'CHANGELOG.md');
+    assert.ok(content.length > 0, 'markdown file should not be empty');
+    assert.ok(content.toLowerCase().includes('changelog'), 'expected changelog content');
   });
 });
