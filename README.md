@@ -6,6 +6,9 @@
   <p align="center">
     Give your AI agent instant, version-accurate access to any NPM package's documentation — no custom servers, no hallucinated APIs.
   </p>
+  <p align="center">
+    Start from a soup of markdown, then chop and mince it into small, evidence-backed bites an agent can actually use.
+  </p>
 </p>
 
 ---
@@ -349,6 +352,282 @@ tokenization and ranking.
 1. Call `search_docs` to find likely sections.
 2. If needed, call `get_toc` with the returned `origin` to inspect that doc's structure.
 3. Call `get_topic` with the returned `topicId`, or with the returned `path` and `origin`, to fetch the exact section.
+
+### `get_traps`
+
+> **Surface warnings, caveats, and operational gotchas.**
+
+Returns compact, evidence-backed trap findings extracted deterministically from
+the same markdown corpus used by `search_docs`.
+
+Each finding includes:
+
+- `package`
+- `version`
+- `kind`
+- `severity`
+- `confidence`
+- `title`
+- `summary`
+- `evidence`
+
+Each evidence item includes the source document, section path, exact line
+range, snippet, and detector names so the caller can pivot back into
+`get_topic` without losing traceability.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                              |
+| :-------- | :------- | :------- | :----------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                         |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                  |
+| `limit`   | `number` | No       | Maximum number of ranked trap findings to return, from `1` to `50`, default `10` |
+
+**Example call:**
+
+```json
+{
+  "name": "get_traps",
+  "arguments": {
+    "package": "zod",
+    "version": "3.23.8",
+    "limit": 2
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "package": "zod",
+  "version": "3.23.8",
+  "kind": "traps",
+  "findings": [
+    {
+      "package": "zod",
+      "version": "3.23.8",
+      "kind": "traps",
+      "severity": "warning",
+      "confidence": "high",
+      "title": "Important caveat noted in documentation",
+      "summary": "> IMPORTANT: The value returned by .parse is a deep clone of the variable you passed in.",
+      "evidence": [
+        {
+          "sourceId": "readme__md",
+          "sourceKind": "readme",
+          "sourceTitle": "README.md",
+          "origin": "README.md",
+          "path": "Schema methods/.parse",
+          "startLine": 1930,
+          "endLine": 1930,
+          "snippet": "> IMPORTANT: The value returned by .parse is a deep clone of the variable you passed in.",
+          "detectors": ["trap.important"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+### `get_deprecations`
+
+> **Surface deprecated APIs, legacy guidance, and replacements.**
+
+Returns compact, evidence-backed deprecation findings extracted deterministically
+from the same markdown corpus used by `search_docs`.
+
+Deprecation findings are surfaced at `warning` severity because they usually
+indicate migration work, compatibility edge-cases, or removal risk rather than
+neutral reference material.
+
+Use it when you want focused migration and replacement guidance instead of the
+broader caveat-oriented `get_traps` view.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                                    |
+| :-------- | :------- | :------- | :----------------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                               |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                        |
+| `limit`   | `number` | No       | Maximum number of ranked deprecation findings to return, from `1` to `50`, default `10` |
+
+**Example call:**
+
+```json
+{
+  "name": "get_deprecations",
+  "arguments": {
+    "package": "zod",
+    "version": "3.23.8",
+    "limit": 2
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "package": "demo",
+  "version": "1.0.0",
+  "kind": "deprecations",
+  "findings": [
+    {
+      "package": "demo",
+      "version": "1.0.0",
+      "kind": "deprecations",
+      "severity": "warning",
+      "confidence": "high",
+      "title": "Deprecation or replacement guidance",
+      "summary": "This API is deprecated; use createClient instead.",
+      "evidence": [
+        {
+          "sourceId": "migration",
+          "sourceKind": "package_doc",
+          "sourceTitle": "migration.md",
+          "origin": "docs/migration.md",
+          "path": "Migration",
+          "startLine": 8,
+          "endLine": 8,
+          "snippet": "This API is deprecated; use createClient instead.",
+          "detectors": ["deprecation.deprecated", "deprecation.use_instead"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+### `get_constraints`
+
+> **Surface prerequisites, ordering requirements, and unsupported scenarios.**
+
+Returns compact, evidence-backed constraint findings extracted deterministically
+from the same markdown corpus used by `search_docs`.
+
+Use it when you want integration requirements and support boundaries rather than
+general caveats.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                                  |
+| :-------- | :------- | :------- | :--------------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                             |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                      |
+| `limit`   | `number` | No       | Maximum number of ranked constraint findings to return, from `1` to `50`, default `10` |
+
+**Example call:**
+
+```json
+{
+  "name": "get_constraints",
+  "arguments": {
+    "package": "demo",
+    "version": "1.0.0",
+    "limit": 2
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "package": "demo",
+  "version": "1.0.0",
+  "kind": "constraints",
+  "findings": [
+    {
+      "package": "demo",
+      "version": "1.0.0",
+      "kind": "constraints",
+      "severity": "warning",
+      "confidence": "high",
+      "title": "Operational constraint",
+      "summary": "This only works after setup and requires a token.",
+      "evidence": [
+        {
+          "sourceId": "guide",
+          "sourceKind": "package_doc",
+          "sourceTitle": "guide.md",
+          "origin": "docs/guide.md",
+          "path": "Setup",
+          "startLine": 4,
+          "endLine": 4,
+          "snippet": "This only works after setup and requires a token.",
+          "detectors": ["constraint.after_setup", "constraint.only_works", "constraint.requires"]
+        }
+      ]
+    }
+  ]
+}
+```
+
+### `get_performance_notes`
+
+> **Surface complexity notes, expensive operations, and hot paths.**
+
+Returns compact, evidence-backed performance findings extracted deterministically
+from the same markdown corpus used by `search_docs`.
+
+Use it when you want cost and scaling signals rather than functional or
+operational caveats.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                                    |
+| :-------- | :------- | :------- | :----------------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                               |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                        |
+| `limit`   | `number` | No       | Maximum number of ranked performance findings to return, from `1` to `50`, default `10` |
+
+**Example call:**
+
+```json
+{
+  "name": "get_performance_notes",
+  "arguments": {
+    "package": "demo",
+    "version": "1.0.0",
+    "limit": 2
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "package": "demo",
+  "version": "1.0.0",
+  "kind": "performance",
+  "findings": [
+    {
+      "package": "demo",
+      "version": "1.0.0",
+      "kind": "performance",
+      "severity": "warning",
+      "confidence": "high",
+      "title": "Performance-sensitive behavior",
+      "summary": "This operation is expensive on the hot path.",
+      "evidence": [
+        {
+          "sourceId": "perf",
+          "sourceKind": "package_doc",
+          "sourceTitle": "performance.md",
+          "origin": "docs/performance.md",
+          "path": "Performance",
+          "startLine": 12,
+          "endLine": 12,
+          "snippet": "This operation is expensive on the hot path.",
+          "detectors": ["performance.expensive", "performance.hot_path"]
+        }
+      ]
+    }
+  ]
+}
+```
 
 ### `soup-chop://capabilities`
 

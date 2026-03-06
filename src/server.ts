@@ -9,6 +9,10 @@ import { buildDocumentTocEntries, buildPackageTocEntries, resolveTopicSelection 
 import { fetchDts } from './lib/fetchDts.js';
 import { extractApiRef, extractDeclaration } from './lib/extractApiRef.js';
 import { compareTocs } from './lib/compareVersions.js';
+import { getConstraints } from './lib/mincer/getConstraints.js';
+import { getDeprecations } from './lib/mincer/getDeprecations.js';
+import { getPerformanceNotes } from './lib/mincer/getPerformanceNotes.js';
+import { getTraps } from './lib/mincer/getTraps.js';
 
 export function createServer(): McpServer {
   const server = new McpServer({
@@ -35,6 +39,7 @@ export function createServer(): McpServer {
             '- search_docs: ranked cross-document discovery over README.md, doc/, docs/, and a narrow top-level markdown allowlist.',
             '- get_toc: package-wide TOC when origin is omitted, or single-document TOC when origin is provided.',
             '- get_topic: fetch a section or whole document via topic_id, or via path plus optional origin.',
+            '- get_traps / get_deprecations / get_constraints / get_performance_notes: evidence-backed findings mined deterministically from markdown docs.',
             '- get_api_ref / get_declaration: inspect published TypeScript declarations.',
             '- compare_versions: diff documentation structure between two package versions.',
             '',
@@ -130,6 +135,106 @@ export function createServer(): McpServer {
     },
     async ({ package: pkg, version, query, limit }) => {
       const results = await searchDocs(pkg, version, query, limit ?? 5);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify(results, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'get_traps',
+    {
+      description:
+        'Returns compact, evidence-backed trap findings extracted deterministically from package markdown docs. ' +
+        'Use this to surface warnings, caveats, and operational gotchas with source lines and origin paths.',
+      inputSchema: {
+        package: z.string().describe('NPM package name (e.g., "zod", "express")'),
+        version: z.string().describe('NPM version string: exact version or published dist-tag (e.g., "3.23.8", "latest")'),
+        limit: z.number().int().min(1).max(50).optional().describe('Maximum number of ranked trap findings to return (default: 10)'),
+      },
+    },
+    async ({ package: pkg, version, limit }) => {
+      const results = await getTraps(pkg, version, limit ?? 10);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify(results, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'get_deprecations',
+    {
+      description:
+        'Returns evidence-backed deprecation findings extracted deterministically from package markdown docs. ' +
+        'Use this to surface deprecated APIs, legacy guidance, removals, and suggested replacements.',
+      inputSchema: {
+        package: z.string().describe('NPM package name (e.g., "zod", "express")'),
+        version: z.string().describe('NPM version string: exact version or published dist-tag (e.g., "3.23.8", "latest")'),
+        limit: z.number().int().min(1).max(50).optional().describe('Maximum number of ranked deprecation findings to return (default: 10)'),
+      },
+    },
+    async ({ package: pkg, version, limit }) => {
+      const results = await getDeprecations(pkg, version, limit ?? 10);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify(results, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'get_constraints',
+    {
+      description:
+        'Returns evidence-backed operational constraints extracted deterministically from package markdown docs. ' +
+        'Use this to surface prerequisites, unsupported scenarios, and ordering requirements.',
+      inputSchema: {
+        package: z.string().describe('NPM package name (e.g., "zod", "express")'),
+        version: z.string().describe('NPM version string: exact version or published dist-tag (e.g., "3.23.8", "latest")'),
+        limit: z.number().int().min(1).max(50).optional().describe('Maximum number of ranked constraint findings to return (default: 10)'),
+      },
+    },
+    async ({ package: pkg, version, limit }) => {
+      const results = await getConstraints(pkg, version, limit ?? 10);
+      return {
+        content: [
+          {
+            type: 'text' as const,
+            text: JSON.stringify(results, null, 2),
+          },
+        ],
+      };
+    },
+  );
+
+  server.registerTool(
+    'get_performance_notes',
+    {
+      description:
+        'Returns evidence-backed performance findings extracted deterministically from package markdown docs. ' +
+        'Use this to surface complexity notes, expensive operations, cache behavior, and hot paths.',
+      inputSchema: {
+        package: z.string().describe('NPM package name (e.g., "zod", "express")'),
+        version: z.string().describe('NPM version string: exact version or published dist-tag (e.g., "3.23.8", "latest")'),
+        limit: z.number().int().min(1).max(50).optional().describe('Maximum number of ranked performance findings to return (default: 10)'),
+      },
+    },
+    async ({ package: pkg, version, limit }) => {
+      const results = await getPerformanceNotes(pkg, version, limit ?? 10);
       return {
         content: [
           {
