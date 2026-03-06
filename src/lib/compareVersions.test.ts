@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { compareTocs } from './compareVersions.js';
+import { compareSemver, compareTocs, extractChangelogRange } from './compareVersions.js';
 
 const V1 = [
   '# Introduction',
@@ -18,6 +18,26 @@ const V2 = [
   '### Advanced',
   '## Migration',
 ].join('\n');
+
+const CHANGELOG = [
+  '# Changelog',
+  '## 2.1.0',
+  '- Added createClient.',
+  '## [2.0.1] - 2024-02-01',
+  '- Fixed token validation.',
+  '## v2.0.0',
+  '- Breaking auth flow changes.',
+  '## 1.9.0',
+  '- Previous release.',
+].join('\n');
+
+describe('compareSemver', () => {
+  it('orders normal releases and prereleases correctly', () => {
+    assert.ok(compareSemver('2.0.0', '2.0.0-beta.1') > 0);
+    assert.ok(compareSemver('2.0.1', '2.0.0') > 0);
+    assert.equal(compareSemver('2.0.0', '2.0.0'), 0);
+  });
+});
 
 describe('compareTocs', () => {
   it('detects added sections', () => {
@@ -61,5 +81,19 @@ describe('compareTocs', () => {
     assert.equal(diff.added.length, 0);
     assert.equal(diff.removed.length, 0);
     assert.equal(diff.unchanged.length, 5);
+  });
+});
+
+describe('extractChangelogRange', () => {
+  it('keeps entries where old < version <= new', () => {
+    const entries = extractChangelogRange(CHANGELOG, '2.0.0', '2.1.0');
+
+    assert.deepEqual(entries.map((entry) => entry.version), ['2.1.0', '2.0.1']);
+    assert.ok(entries[0]?.content.includes('Added createClient.'));
+    assert.ok(entries[1]?.content.includes('Fixed token validation.'));
+  });
+
+  it('ignores non-exact version bounds', () => {
+    assert.deepEqual(extractChangelogRange(CHANGELOG, 'latest', '2.1.0'), []);
   });
 });

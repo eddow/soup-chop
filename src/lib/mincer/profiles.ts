@@ -76,9 +76,23 @@ const PROFILES: Record<FindingKind, AnalysisProfile> = {
     ],
     sectionSignalPattern: /(?:^|\/)(?:requirements?|constraints?|supported|support|compatibility|prerequisites?|setup|limitations?)(?:$|\/)/i,
   },
+  security: {
+    defaultTitle: 'Security-sensitive guidance',
+    kind: 'security',
+    mergeWindowLines: 1,
+    rules: [
+      { confidence: 'high', detector: 'security.authentication', kind: 'security', pattern: /\bauthentication\b/i, severity: 'warning', title: 'Authentication guidance detected' },
+      { confidence: 'high', detector: 'security.authorization', kind: 'security', pattern: /\bauthori[sz]ation\b/i, severity: 'warning', title: 'Authorization guidance detected' },
+      { confidence: 'high', detector: 'security.token', kind: 'security', pattern: /\b(?:token|api key|secret|credential|private key|access key)\b/i, severity: 'warning', title: 'Secret or credential guidance detected' },
+      { confidence: 'high', detector: 'security.injection', kind: 'security', pattern: /\b(?:sql injection|command injection|code injection|prompt injection|xss|csrf|xsrf)\b/i, severity: 'critical', title: 'Injection or browser attack guidance detected' },
+      { confidence: 'medium', detector: 'security.sanitize', kind: 'security', pattern: /\b(?:sanitize|sanitise|escape|escaped|escaping|validate untrusted|untrusted input)\b/i, severity: 'warning', title: 'Input sanitization guidance detected' },
+      { confidence: 'medium', detector: 'security.encrypt', kind: 'security', pattern: /\b(?:encrypt|encrypted|encryption|decrypt|hash(?:ing|ed)?|sign(?:ing|ed)?|verify signature)\b/i, severity: 'info', title: 'Cryptographic guidance detected' },
+    ],
+    sectionSignalPattern: /(?:^|\/)(?:security|authentication|authorization|authorisation|tokens?|secrets?|credentials?|csrf|xss|injection|hardening)(?:$|\/)/i,
+  },
 };
 
-const PROFILE_ORDER: FindingKind[] = ['traps', 'performance', 'deprecations', 'constraints'];
+const PROFILE_ORDER: FindingKind[] = ['traps', 'performance', 'deprecations', 'constraints', 'security'];
 
 export function getProfile(kind: FindingKind): AnalysisProfile {
   return PROFILES[kind];

@@ -152,7 +152,7 @@ describe('extractFindings', () => {
   it('detects and normalizes findings from chunks', () => {
     const findings = extractFindings('demo', '1.0.0', CHUNKS);
 
-    assert.deepEqual(findings.map((finding) => finding.kind), ['traps', 'deprecations', 'constraints']);
+    assert.deepEqual(findings.map((finding) => finding.kind), ['traps', 'deprecations', 'constraints', 'security']);
   });
 });
 

@@ -56,3 +56,29 @@ export interface SearchDocsResponse {
   query: string;
   results: SearchDocsResult[];
 }
+
+export interface CodeExample {
+  language: string | null;
+  code: string;
+  startLine: number;
+  endLine: number;
+  origin: string;
+  path: string;
+  topicId: string;
+}
+
+export interface GetExamplesResponse {
+  package: string;
+  version: string;
+  origin: string;
+  path: string;
+  topicId: string;
+  examples: CodeExample[];
+}
+
+export interface FindSymbolInDocsResponse {
+  package: string;
+  version: string;
+  name: string;
+  results: SearchDocsResult[];
+}

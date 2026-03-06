@@ -1,7 +1,7 @@
 import { readCached, writeCache } from '../cache.js';
 import type { Finding } from './types.js';
 
-const MINCER_CACHE_VERSION = 9;
+const MINCER_CACHE_VERSION = 10;
 
 interface SerializedMincerCache {
   findings: Finding[];

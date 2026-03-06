@@ -1,13 +1,16 @@
 import { readCached, writeCache } from './cache.js';
-import { discoverSources } from './discoverSources.js';
+import { discoverSourcesFromTarget } from './discoverSources.js';
 import { extractMarkdownChunks } from './extractChunks.js';
 import { isExactVersion } from './isExactVersion.js';
+import type { PackageTargetInput, ResolvedPackageTarget } from './packageTarget.js';
+import { resolvePackageTarget } from './packageTarget.js';
+import { stemPorter } from './stemmer.js';
 import { buildTopicId } from './tocUtils.js';
 import type { SearchChunk, SearchDocsResponse, SearchDocsResult } from './types.js';
 
 const STOPWORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'how', 'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'to', 'with']);
 const FIELD_WEIGHTS = { title: 5, path: 3, body: 1 } as const;
-const SEARCH_INDEX_VERSION = 1;
+const SEARCH_INDEX_VERSION = 2;
 
 interface SerializedIndexedChunk {
   chunk: SearchChunk;
@@ -52,7 +55,8 @@ export function tokenize(text: string): string[] {
   return normalizeText(text)
     .split(/\s+/)
     .filter((token) => token.length > 0)
-    .filter((token) => !STOPWORDS.has(token));
+    .filter((token) => !STOPWORDS.has(token))
+    .map((token) => stemPorter(token));
 }
 
 function countTokens(tokens: string[]): Map<string, number> {
@@ -143,21 +147,21 @@ export async function writeCachedSearchIndex(pkg: string, version: string, index
   await writeCache(pkg, version, searchIndexCacheFile(), serializeSearchIndex(index));
 }
 
-async function resolveSearchIndex(pkg: string, version: string): Promise<SearchIndex> {
-  const canCache = isExactVersion(version);
+async function resolveSearchIndex(target: ResolvedPackageTarget): Promise<SearchIndex> {
+  const canCache = target.mode === 'npm' && isExactVersion(target.version);
   if (canCache) {
-    const cached = await readCachedSearchIndex(pkg, version);
+    const cached = await readCachedSearchIndex(target.package, target.version);
     if (cached !== null) {
       return cached;
     }
   }
 
-  const sources = await discoverSources(pkg, version);
+  const sources = await discoverSourcesFromTarget(target);
   const chunks = sources.flatMap((source) => extractMarkdownChunks(source));
   const index = buildSearchIndex(chunks);
 
   if (canCache) {
-    await writeCachedSearchIndex(pkg, version, index);
+    await writeCachedSearchIndex(target.package, target.version, index);
   }
 
   return index;
@@ -274,12 +278,20 @@ export function searchIndex(index: SearchIndex, query: string, limit = 5): Searc
   }));
 }
 
-export async function searchDocs(pkg: string, version: string, query: string, limit = 5): Promise<SearchDocsResponse> {
-  const index = await resolveSearchIndex(pkg, version);
+export async function searchDocsFromTarget(target: ResolvedPackageTarget, query: string, limit = 5): Promise<SearchDocsResponse> {
+  const index = await resolveSearchIndex(target);
   return {
-    package: pkg,
-    version,
+    package: target.package,
+    version: target.version,
     query,
     results: searchIndex(index, query, limit),
   };
+}
+
+export async function searchDocsWithTarget(input: PackageTargetInput, query: string, limit = 5): Promise<SearchDocsResponse> {
+  return searchDocsFromTarget(await resolvePackageTarget(input), query, limit);
+}
+
+export async function searchDocs(pkg: string, version: string, query: string, limit = 5): Promise<SearchDocsResponse> {
+  return searchDocsFromTarget({ mode: 'npm', package: pkg, version }, query, limit);
 }

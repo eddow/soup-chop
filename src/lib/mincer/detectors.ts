@@ -65,6 +65,10 @@ export function detectConstraints(chunk: SearchChunk): DetectorHit[] {
   return collectRuleHits(chunk, 'constraints');
 }
 
+export function detectSecurityNotes(chunk: SearchChunk): DetectorHit[] {
+  return collectRuleHits(chunk, 'security');
+}
+
 export function detectFindingsByKind(chunk: SearchChunk, kind: FindingKind): DetectorHit[] {
   return collectRuleHits(chunk, kind).sort((left, right) => {
     if (left.startLine !== right.startLine) {

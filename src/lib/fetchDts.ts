@@ -1,6 +1,8 @@
 import { readCached, writeCache } from './cache.js';
-import { posix } from 'node:path';
+import { posix, resolve } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { isExactVersion } from './isExactVersion.js';
+import type { RemotePackageTarget, ResolvedPackageTarget } from './packageTarget.js';
 
 const UNPKG_BASE = 'https://unpkg.com';
 
@@ -30,14 +32,23 @@ async function fetchText(url: string, cacheKey: [string, string, string] | null)
   return content;
 }
 
-async function resolveTypesPath(pkg: string, version: string): Promise<string> {
-  const cacheVersion = isExactVersion(version) ? version : null;
-  const pkgJsonUrl = `${UNPKG_BASE}/${pkg}@${version}/package.json`;
-  const raw = await fetchText(pkgJsonUrl, cacheVersion ? [pkg, cacheVersion, 'package.json'] : null);
-  const meta = JSON.parse(raw) as Record<string, unknown>;
+async function readPackageJsonFromTarget(target: ResolvedPackageTarget): Promise<Record<string, unknown>> {
+  if (target.mode === 'npm') {
+    const cacheVersion = isExactVersion(target.version) ? target.version : null;
+    const pkgJsonUrl = `${UNPKG_BASE}/${target.package}@${target.version}/package.json`;
+    const raw = await fetchText(pkgJsonUrl, cacheVersion ? [target.package, cacheVersion, 'package.json'] : null);
+    return JSON.parse(raw) as Record<string, unknown>;
+  }
 
+  const raw = await readFile(resolve(target.packageRoot, 'package.json'), 'utf-8');
+  const meta = JSON.parse(raw) as Record<string, unknown>;
+  return meta;
+}
+
+async function resolveTypesPath(target: ResolvedPackageTarget): Promise<string> {
+  const meta = await readPackageJsonFromTarget(target);
   const typesField = (meta['types'] ?? meta['typings']) as string | undefined;
-  if (!typesField) throw new Error(`Package ${pkg}@${version} does not declare a "types" or "typings" field`);
+  if (!typesField) throw new Error(`Package ${target.package}@${target.version} does not declare a "types" or "typings" field`);
 
   return typesField.startsWith('./') ? typesField.slice(2) : typesField;
 }
@@ -72,8 +83,7 @@ export function candidateDtsPaths(filePath: string): string[] {
 }
 
 async function collectDts(
-  pkg: string,
-  version: string,
+  target: ResolvedPackageTarget,
   cacheVersion: string | null,
   filePath: string,
   visited: Set<string>,
@@ -85,11 +95,13 @@ async function collectDts(
   for (const candidate of candidateDtsPaths(filePath)) {
     if (visited.has(candidate)) return;
 
-    const url = `${UNPKG_BASE}/${pkg}@${version}/${candidate}`;
-    const cacheKey = `dts__${candidate.replace(/\//g, '__')}`;
-
     try {
-      content = await fetchText(url, cacheVersion ? [pkg, cacheVersion, cacheKey] : null);
+      content = target.mode === 'npm'
+        ? await fetchText(
+            `${UNPKG_BASE}/${target.package}@${target.version}/${candidate}`,
+            cacheVersion ? [target.package, cacheVersion, `dts__${candidate.replace(/\//g, '__')}`] : null,
+          )
+        : await readFile(resolve(target.packageRoot, candidate), 'utf-8');
       resolvedPath = candidate;
       break;
     } catch {
@@ -115,16 +127,20 @@ async function collectDts(
   await Promise.all(
     [...specifiers].map((spec) => {
       const resolved = resolveRelativePath(resolvedPath, spec);
-      return collectDts(pkg, version, cacheVersion, resolved, visited, chunks);
+      return collectDts(target, cacheVersion, resolved, visited, chunks);
     }),
   );
 }
 
-export async function fetchDts(pkg: string, version: string): Promise<string> {
-  const typesPath = await resolveTypesPath(pkg, version);
-  const cacheVersion = isExactVersion(version) ? version : null;
+export async function fetchDtsFromTarget(target: ResolvedPackageTarget): Promise<string> {
+  const typesPath = await resolveTypesPath(target);
+  const cacheVersion = target.mode === 'npm' && isExactVersion(target.version) ? target.version : null;
   const visited = new Set<string>();
   const chunks: string[] = [];
-  await collectDts(pkg, version, cacheVersion, typesPath, visited, chunks);
+  await collectDts(target, cacheVersion, typesPath, visited, chunks);
   return chunks.join('\n');
+}
+
+export async function fetchDts(pkg: string, version: string): Promise<string> {
+  return fetchDtsFromTarget({ mode: 'npm', package: pkg, version });
 }

@@ -217,8 +217,10 @@ With `origin`, it returns the TOC for a single markdown document.
 
 | Name      | Type     | Required | Description                            |
 | :-------- | :------- | :------- | :------------------------------------- |
-| `package` | `string` | Yes      | NPM package name (e.g., `"express"`)   |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"4.18.2"`, `"latest"`) |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `origin`  | `string` | No       | Markdown source path from `search_docs` such as `"docs/faq.md"` or `"CHANGELOG.md"` |
 
 **Example call:**
@@ -229,6 +231,18 @@ With `origin`, it returns the TOC for a single markdown document.
   "arguments": {
     "package": "zod",
     "version": "3.23.8"
+  }
+}
+```
+
+**Example call using a local workspace package:**
+
+```json
+{
+  "name": "get_toc",
+  "arguments": {
+    "package": "@acme/docs-pkg",
+    "workspace_path": "/home/me/dev/acme-monorepo"
   }
 }
 ```
@@ -288,8 +302,10 @@ optional `origin`.
 
 | Name      | Type     | Required | Description                                              |
 | :-------- | :------- | :------- | :------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                         |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag   |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `path`    | `string` | No       | Section path from `get_toc` (e.g., `"Zod/Installation"`) |
 | `origin`  | `string` | No       | Markdown source path from `search_docs` such as `"docs/faq.md"` or `"CHANGELOG.md"` |
 | `topic_id`| `string` | No       | Stable topic identifier from `search_docs` or aggregated `get_toc` |
@@ -303,6 +319,18 @@ optional `origin`.
     "package": "zod",
     "version": "3.23.8",
     "topic_id": "README.md#Coercion for primitives"
+  }
+}
+```
+
+**Example call using a direct local package path:**
+
+```json
+{
+  "name": "get_topic",
+  "arguments": {
+    "local_path": "/home/me/dev/acme/packages/docs-pkg",
+    "topic_id": "docs/guide.md#Workspace Guide"
   }
 }
 ```
@@ -328,8 +356,10 @@ tokenization and ranking.
 
 | Name      | Type     | Required | Description                                                             |
 | :-------- | :------- | :------- | :---------------------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                                        |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                 |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `query`   | `string` | Yes      | Keyword query or natural-language question                              |
 | `limit`   | `number` | No       | Maximum number of ranked results to return, from `1` to `20`, default `5` |
 
@@ -342,6 +372,19 @@ tokenization and ranking.
     "package": "zod",
     "version": "3.23.8",
     "query": "coercion schema parsing",
+    "limit": 3
+  }
+}
+```
+
+**Example call using a local package path:**
+
+```json
+{
+  "name": "search_docs",
+  "arguments": {
+    "local_path": "/home/me/dev/acme/packages/docs-pkg",
+    "query": "workspace guide",
     "limit": 3
   }
 }
@@ -379,8 +422,10 @@ range, snippet, and detector names so the caller can pivot back into
 
 | Name      | Type     | Required | Description                                                              |
 | :-------- | :------- | :------- | :----------------------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                                         |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                  |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `limit`   | `number` | No       | Maximum number of ranked trap findings to return, from `1` to `50`, default `10` |
 
 **Example call:**
@@ -448,8 +493,10 @@ broader caveat-oriented `get_traps` view.
 
 | Name      | Type     | Required | Description                                                                    |
 | :-------- | :------- | :------- | :----------------------------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                                               |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                        |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `limit`   | `number` | No       | Maximum number of ranked deprecation findings to return, from `1` to `50`, default `10` |
 
 **Example call:**
@@ -513,8 +560,10 @@ general caveats.
 
 | Name      | Type     | Required | Description                                                                  |
 | :-------- | :------- | :------- | :--------------------------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                                             |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                      |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `limit`   | `number` | No       | Maximum number of ranked constraint findings to return, from `1` to `50`, default `10` |
 
 **Example call:**
@@ -578,8 +627,10 @@ operational caveats.
 
 | Name      | Type     | Required | Description                                                                    |
 | :-------- | :------- | :------- | :----------------------------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                                               |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag                        |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `limit`   | `number` | No       | Maximum number of ranked performance findings to return, from `1` to `50`, default `10` |
 
 **Example call:**
@@ -646,7 +697,7 @@ Use it to discover:
 
 > **Index the published API surface.**
 
-Returns a compact index of exported identifiers from published `.d.ts` files.
+Returns a compact index of exported identifiers from published or local `.d.ts` files.
 Each entry is grouped by identifier name and lists its associated runtime and
 compile-time kinds.
 
@@ -654,8 +705,21 @@ compile-time kinds.
 
 | Name      | Type     | Required | Description                                                                            |
 | :-------- | :------- | :------- | :------------------------------------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                                                       |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"3.23.8"`, `"latest"`) |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
+
+**Example call using a local package path:**
+
+```json
+{
+  "name": "get_api_ref",
+  "arguments": {
+    "local_path": "/home/me/dev/acme/packages/docs-pkg"
+  }
+}
+```
 
 ### `get_declaration`
 
@@ -669,8 +733,10 @@ only when needed.
 
 | Name      | Type     | Required | Description                                                                            |
 | :-------- | :------- | :------- | :------------------------------------------------------------------------------------- |
-| `package` | `string` | Yes      | NPM package name                                                                       |
-| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"3.23.8"`, `"latest"`) |
+| `package` | `string` | No       | NPM package name, or workspace package name when using `workspace_path` |
+| `version` | `string` | No       | NPM version string for remote usage, or optional exact local-version check |
+| `local_path` | `string` | No    | Local package directory or local `package.json` path |
+| `workspace_path` | `string` | No | Local monorepo / workspace root; requires `package` |
 | `name`    | `string` | Yes      | Exported identifier name (e.g., `"ZodType"`)                                         |
 
 ### `compare_versions`

@@ -1,6 +1,6 @@
 import type { SearchSourceKind } from '../types.js';
 
-export type FindingKind = 'traps' | 'performance' | 'deprecations' | 'constraints';
+export type FindingKind = 'traps' | 'performance' | 'deprecations' | 'constraints' | 'security';
 
 export type Severity = 'critical' | 'warning' | 'info';
 

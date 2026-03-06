@@ -45,7 +45,11 @@ const CHUNKS: SearchChunk[] = [
 
 describe('tokenize', () => {
   it('normalizes case, punctuation, and stopwords', () => {
-    assert.deepEqual(tokenize('How do I Track state-changes?'), ['do', 'i', 'track', 'state', 'changes']);
+    assert.deepEqual(tokenize('How do I Track state-changes?'), ['do', 'i', 'track', 'state', 'chang']);
+  });
+
+  it('stems related English word forms to the same root', () => {
+    assert.deepEqual(tokenize('initialize initialization initialized'), ['initi', 'initi', 'initi']);
   });
 });
 

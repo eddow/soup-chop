@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { getConstraints } from './getConstraints.js';
 import { getDeprecations } from './getDeprecations.js';
 import { getPerformanceNotes } from './getPerformanceNotes.js';
+import { getSecurityNotes } from './getSecurityNotes.js';
 import { getTraps } from './getTraps.js';
 
 describe('mincer integration', () => {
@@ -45,5 +46,13 @@ describe('mincer integration', () => {
 
     assert.equal(result.kind, 'performance');
     assert.ok(result.findings.some((finding) => finding.evidence.some((evidence) => /O\(n\)|expensive/i.test(evidence.snippet))));
+  });
+
+  it('surfaces security findings from real package docs', async () => {
+    const result = await getSecurityNotes('mutts', '1.0.12', 10);
+
+    assert.equal(result.kind, 'security');
+    assert.ok(result.findings.length > 0);
+    assert.ok(result.findings.some((finding) => finding.evidence.some((evidence) => evidence.detectors.some((detector) => detector.startsWith('security.')))));
   });
 });

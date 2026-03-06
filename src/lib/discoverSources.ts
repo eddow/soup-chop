@@ -1,7 +1,9 @@
-import { posix } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { basename, posix, relative, resolve } from 'node:path';
 import { readCached, writeCache } from './cache.js';
-import { fetchMarkdownFile, fetchReadme } from './fetchReadme.js';
+import { fetchMarkdownFileFromTarget, fetchReadmeFromTarget } from './fetchReadme.js';
 import { isExactVersion } from './isExactVersion.js';
+import type { RemotePackageTarget, ResolvedPackageTarget } from './packageTarget.js';
 import type { SearchSource, SearchSourceKind } from './types.js';
 
 const UNPKG_BASE = 'https://unpkg.com';
@@ -27,6 +29,11 @@ interface UnpkgMetaFile {
 
 interface UnpkgMetaResponse {
   files?: UnpkgMetaFile[];
+}
+
+interface LocalDocFile {
+  origin: string;
+  sourceKind: SearchSourceKind;
 }
 
 function normalizeOrigin(origin: string): string {
@@ -119,22 +126,22 @@ async function writeManifestSources(pkg: string, version: string, sources: Searc
   await writeCache(pkg, version, 'sources-manifest.json', JSON.stringify(manifest, null, 2));
 }
 
-async function fetchMetaFiles(pkg: string, version: string, dir: 'doc' | 'docs', canCache: boolean): Promise<string[]> {
+async function fetchMetaFiles(target: RemotePackageTarget, dir: 'doc' | 'docs', canCache: boolean): Promise<string[]> {
   const cacheKey = `meta__${dir}.json`;
   if (canCache) {
-    const cached = await readCached(pkg, version, cacheKey);
+    const cached = await readCached(target.package, target.version, cacheKey);
     if (cached !== null) {
       const parsed = JSON.parse(cached) as string[];
       return Array.isArray(parsed) ? parsed : [];
     }
   }
 
-  const response = await fetch(`${UNPKG_BASE}/${pkg}@${version}/${dir}/?meta`);
+  const response = await fetch(`${UNPKG_BASE}/${target.package}@${target.version}/${dir}/?meta`);
   if (response.status === 404) {
     return [];
   }
   if (!response.ok) {
-    throw new Error(`Failed to fetch package docs metadata for ${pkg}@${version} in ${dir}/: ${response.status} ${response.statusText}`);
+    throw new Error(`Failed to fetch package docs metadata for ${target.package}@${target.version} in ${dir}/: ${response.status} ${response.statusText}`);
   }
 
   const meta = await response.json() as UnpkgMetaResponse;
@@ -143,25 +150,25 @@ async function fetchMetaFiles(pkg: string, version: string, dir: 'doc' | 'docs',
   );
 
   if (canCache) {
-    await writeCache(pkg, version, cacheKey, JSON.stringify(paths));
+    await writeCache(target.package, target.version, cacheKey, JSON.stringify(paths));
   }
 
   return paths;
 }
 
-async function fetchRootMetaFiles(pkg: string, version: string, canCache: boolean): Promise<string[]> {
+async function fetchRootMetaFiles(target: RemotePackageTarget, canCache: boolean): Promise<string[]> {
   const cacheKey = 'meta__root.json';
   if (canCache) {
-    const cached = await readCached(pkg, version, cacheKey);
+    const cached = await readCached(target.package, target.version, cacheKey);
     if (cached !== null) {
       const parsed = JSON.parse(cached) as string[];
       return Array.isArray(parsed) ? parsed : [];
     }
   }
 
-  const response = await fetch(`${UNPKG_BASE}/${pkg}@${version}/?meta`);
+  const response = await fetch(`${UNPKG_BASE}/${target.package}@${target.version}/?meta`);
   if (!response.ok) {
-    throw new Error(`Failed to fetch package root metadata for ${pkg}@${version}: ${response.status} ${response.statusText}`);
+    throw new Error(`Failed to fetch package root metadata for ${target.package}@${target.version}: ${response.status} ${response.statusText}`);
   }
 
   const meta = await response.json() as UnpkgMetaResponse;
@@ -170,16 +177,67 @@ async function fetchRootMetaFiles(pkg: string, version: string, canCache: boolea
   );
 
   if (canCache) {
-    await writeCache(pkg, version, cacheKey, JSON.stringify(paths));
+    await writeCache(target.package, target.version, cacheKey, JSON.stringify(paths));
   }
 
   return paths;
 }
 
-async function fetchSource(pkg: string, version: string, sourceKind: SearchSourceKind, origin: string): Promise<SearchSource> {
+async function fetchSource(target: ResolvedPackageTarget, sourceKind: SearchSourceKind, origin: string): Promise<SearchSource> {
   const normalized = normalizeOrigin(origin);
-  const content = await fetchMarkdownFile(pkg, version, normalized);
+  const content = await fetchMarkdownFileFromTarget(target, normalized);
   return createSource(sourceKind, normalized, content);
+}
+
+async function collectLocalDocFiles(packageRoot: string): Promise<LocalDocFile[]> {
+  const roots = ['doc', 'docs'];
+  const entries = await readdir(packageRoot, { withFileTypes: true });
+  const files: LocalDocFile[] = [];
+
+  const readmeEntry = entries.find((entry) => entry.isFile() && /^readme\.md$/i.test(entry.name));
+  if (readmeEntry) {
+    files.push({ origin: readmeEntry.name, sourceKind: 'readme' });
+  }
+
+  await Promise.all(entries.map(async (entry) => {
+    if (!entry.isDirectory()) {
+      return;
+    }
+    if (!roots.includes(entry.name)) {
+      return;
+    }
+    await visitLocalDocTree(resolve(packageRoot, entry.name), packageRoot, files);
+  }));
+
+  files.push(...entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name)
+    .filter((entry) => !entry.includes('/'))
+    .filter((entry) => entry.toLowerCase() !== 'readme.md')
+    .filter((entry) => /\.md$/i.test(entry))
+    .filter((entry) => TOP_LEVEL_DOC_ALLOWLIST.has(canonicalTopLevelDocName(entry)))
+    .map((origin) => ({ origin, sourceKind: 'top_level_doc' as const })));
+
+  files.sort((left, right) => left.origin.localeCompare(right.origin));
+  return files;
+}
+
+async function visitLocalDocTree(directory: string, packageRoot: string, files: LocalDocFile[]): Promise<void> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  await Promise.all(entries.map(async (entry) => {
+    const fullPath = resolve(directory, entry.name);
+    if (entry.isDirectory()) {
+      await visitLocalDocTree(fullPath, packageRoot, files);
+      return;
+    }
+    if (!entry.isFile() || !/\.md$/i.test(entry.name)) {
+      return;
+    }
+    files.push({
+      origin: relative(packageRoot, fullPath).replace(/\\/g, '/'),
+      sourceKind: 'package_doc',
+    });
+  }));
 }
 
 export function selectPackageDocPaths(paths: string[]): string[] {
@@ -201,31 +259,46 @@ export function selectTopLevelDocPaths(paths: string[]): string[] {
   )].sort((left, right) => left.localeCompare(right));
 }
 
-export async function discoverSources(pkg: string, version: string): Promise<SearchSource[]> {
-  const canCache = isExactVersion(version);
+export async function discoverSourcesFromTarget(target: ResolvedPackageTarget): Promise<SearchSource[]> {
+  const canCache = target.mode === 'npm' && isExactVersion(target.version);
   if (canCache) {
-    const cached = await readManifestSources(pkg, version);
+    const cached = await readManifestSources(target.package, target.version);
     if (cached !== null) {
       return cached;
     }
   }
 
-  const readme = await fetchReadme(pkg, version);
-  const [docPaths, docsPaths, topLevelDocPaths] = await Promise.all([
-    fetchMetaFiles(pkg, version, 'doc', canCache),
-    fetchMetaFiles(pkg, version, 'docs', canCache),
-    fetchRootMetaFiles(pkg, version, canCache),
-  ]);
-  const packageDocOrigins = [...new Set([...docPaths, ...docsPaths])];
-  const sources = [
-    createSource('readme', 'README.md', readme),
-    ...(await Promise.all(packageDocOrigins.map((origin) => fetchSource(pkg, version, 'package_doc', origin)))),
-    ...(await Promise.all(topLevelDocPaths.map((origin) => fetchSource(pkg, version, 'top_level_doc', origin)))),
-  ];
+  const sources = target.mode === 'npm'
+    ? await discoverRemoteSources(target, canCache)
+    : await discoverLocalSources(target);
 
   if (canCache) {
-    await writeManifestSources(pkg, version, sources);
+    await writeManifestSources(target.package, target.version, sources);
   }
 
   return sources;
+}
+
+async function discoverRemoteSources(target: RemotePackageTarget, canCache: boolean): Promise<SearchSource[]> {
+  const readme = await fetchReadmeFromTarget(target);
+  const [docPaths, docsPaths, topLevelDocPaths] = await Promise.all([
+    fetchMetaFiles(target, 'doc', canCache),
+    fetchMetaFiles(target, 'docs', canCache),
+    fetchRootMetaFiles(target, canCache),
+  ]);
+  const packageDocOrigins = [...new Set([...docPaths, ...docsPaths])];
+  return [
+    createSource('readme', 'README.md', readme),
+    ...(await Promise.all(packageDocOrigins.map((origin) => fetchSource(target, 'package_doc', origin)))),
+    ...(await Promise.all(topLevelDocPaths.map((origin) => fetchSource(target, 'top_level_doc', origin)))),
+  ];
+}
+
+async function discoverLocalSources(target: Extract<ResolvedPackageTarget, { mode: 'local' }>): Promise<SearchSource[]> {
+  const files = await collectLocalDocFiles(target.packageRoot);
+  return Promise.all(files.map((file) => fetchSource(target, file.sourceKind, file.origin)));
+}
+
+export async function discoverSources(pkg: string, version: string): Promise<SearchSource[]> {
+  return discoverSourcesFromTarget({ mode: 'npm', package: pkg, version });
 }

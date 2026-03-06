@@ -42,6 +42,9 @@ function mergeTitleFromDetectors(detectors: string[]): string {
   if (prefix === 'constraint') {
     return getProfile('constraints').defaultTitle;
   }
+  if (prefix === 'security') {
+    return getProfile('security').defaultTitle;
+  }
   return 'Documentation finding';
 }
 
