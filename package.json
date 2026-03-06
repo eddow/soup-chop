@@ -1,0 +1,42 @@
+{
+  "name": "soup-chop",
+  "version": "1.0.0",
+  "description": "A JIT Documentation Proxy for the Model Context Protocol",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "soup-chop": "dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc && chmod +x dist/index.js",
+    "watch": "tsc --watch",
+    "start": "node dist/index.js",
+    "inspector": "npx @modelcontextprotocol/inspector node dist/index.js",
+    "test": "npm run build && node --test 'dist/**/*.test.js'",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "documentation",
+    "npm",
+    "jit"
+  ],
+  "author": "fmdm",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.2.0",
+    "env-paths": "^3.0.0",
+    "node-fetch": "^3.3.2",
+    "remark-parse": "^11.0.0",
+    "unified": "^11.0.4",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.4.0"
+  }
+}

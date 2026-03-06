@@ -1,0 +1,462 @@
+<p align="center">
+  <h1 align="center">soupChop</h1>
+  <p align="center">
+    <strong>The Just-In-Time Documentation Proxy for the Model Context Protocol.</strong>
+  </p>
+  <p align="center">
+    Give your AI agent instant, version-accurate access to any NPM package's documentation — no custom servers, no hallucinated APIs.
+  </p>
+</p>
+
+---
+
+<p align="center">
+  <a href="#why-soup-chop">Why?</a> •
+  <a href="#quick-start">Quick Start</a> •
+  <a href="#available-tools">Tools</a> •
+  <a href="#how-it-works">How It Works</a> •
+  <a href="#configuration">Configuration</a> •
+  <a href="#examples">Examples</a> •
+  <a href="#faq">FAQ</a>
+</p>
+
+---
+
+## The Problem
+
+You're using an AI coding assistant. You ask it to help you with `mutts@2.0.0`.
+It confidently writes code using the `v1` API — because that's what was in its
+training data. You correct it. It apologizes. It does it again.
+
+**soupChop fixes this.**
+
+It gives your AI agent a live, on-demand window into the *actual* documentation
+for the *exact* version of the library you're working with. No pre-training
+required. No stale knowledge. No hallucinated function signatures.
+
+---
+
+## Why soupChop?
+
+| Without soupChop | With soupChop |
+| :--- | :--- |
+| AI guesses API from training data | AI reads the real docs for your exact version |
+| You paste READMEs into chat manually | Docs are fetched and structured automatically |
+| Full READMEs flood the context window | Only the relevant section is delivered |
+| Every library needs its own MCP server | One server handles every NPM package |
+
+---
+
+## Quick Start
+
+### Option 1 — Run directly with `npx`
+
+```bash
+npx soup-chop serve
+```
+
+That's it. The MCP server starts on `stdio` and is ready for your AI client to connect.
+
+### Option 2 — Install globally
+
+```bash
+npm install -g soup-chop
+soup-chop serve
+```
+
+### Option 3 — Inspect the supported clients
+
+```bash
+npx soup-chop clients
+```
+
+This prints the currently documented client list and highlights which clients support
+automatic file-based configuration on your current platform.
+
+### Option 4 — Auto-configure a supported client
+
+```bash
+npx soup-chop configure windsurf
+npx soup-chop configure cursor
+```
+
+On Linux today, those are the auto-config targets exposed by `soup-chop help`.
+On macOS and Windows, Claude Desktop is also documented and may become auto-configurable when its stable config path is available on that platform.
+
+On supported clients, this writes the equivalent of:
+
+```json
+{
+  "mcpServers": {
+    "soup-chop": {
+      "command": "npx",
+      "args": ["soup-chop", "serve"]
+    }
+  }
+}
+```
+
+Then restart your AI client. You should see `soup-chop` listed as an available MCP server with its tools.
+
+If you're unsure what the current build supports on your machine, run:
+
+```bash
+npx soup-chop help
+```
+
+The help output includes the exact auto-config client IDs available on the current platform.
+
+### Option 5 — Manual configuration matrix
+
+The ecosystem is moving quickly, so `soupChop` documents both implemented auto-config targets and UI/manual targets that are officially supported by their clients.
+
+| Client | Status | Scope | Verified config path / flow | Notes |
+| :----- | :----- | :---- | :-------------------------- | :---- |
+| Claude Desktop | Auto-config on macOS and Windows | Global | macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`<br>Windows: `%APPDATA%\Claude\claude_desktop_config.json` | Official MCP docs expose this file via Claude > Settings > Developer > Edit Config; Linux remains documented-only in CLI output |
+| Claude Code | Documented | Project / user | `claude mcp add soup-chop npx -- soup-chop serve` | Official docs favor CLI / plugin flows rather than direct file editing |
+| Cursor | Auto-config | Global | `~/.cursor/mcp.json` | Official docs also support project-local `.cursor/mcp.json` |
+| Windsurf | Auto-config | Global | `~/.codeium/windsurf/mcp_config.json` | Official docs also expose MCP management from the MCP Marketplace / Settings UI |
+| Antigravity | Documented | UI-managed | Agent pane → `MCP Servers` / `MCP Store` / `View raw config` | Official docs describe the flow but do not publish a stable file path |
+| Cline | Documented | UI-managed | MCP Servers icon → Configure MCP Servers → `cline_mcp_settings.json` | Official docs expose the config file through the UI |
+| VS Code Copilot | Documented | Project / user | Project: `.vscode/mcp.json`<br>User: VS Code user settings under `mcp.servers` | Uses `servers` rather than `mcpServers` |
+| Gemini CLI | Documented | Project / user | Project: `.gemini/settings.json`<br>User: `~/.gemini/settings.json` | Same JSON shape as other `mcpServers` clients |
+| Gemini Code Assist | Documented | Project / user | Project: `.gemini/settings.json`<br>User: `~/.gemini/settings.json` | Shares Gemini CLI config format |
+| Firebase Studio | Documented | Project | `.idx/mcp.json` | Project-local MCP config |
+
+### Option 6 — Manual snippets by client
+
+The `configure` command accepts a few convenience aliases, for example `claude`, `copilot`, and `firebase`, but it will only auto-configure clients with a stable writable config path on the current platform.
+
+#### Claude Desktop / Cursor / Windsurf / Gemini / Firebase Studio
+
+```json
+{
+  "mcpServers": {
+    "soup-chop": {
+      "command": "npx",
+      "args": ["soup-chop", "serve"]
+    }
+  }
+}
+```
+
+#### VS Code Copilot project config
+
+```json
+{
+  "servers": {
+    "soup-chop": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["soup-chop", "serve"]
+    }
+  }
+}
+```
+
+#### Claude Code manual registration
+
+```bash
+claude mcp add soup-chop npx -- soup-chop serve
+```
+
+#### Antigravity manual registration
+
+Open the Agent pane, then go to `MCP Servers` or `MCP Store`, add a custom stdio server, and point it to:
+
+```bash
+npx soup-chop serve
+```
+
+If Antigravity exposes raw JSON editing in your current build, use the same `mcpServers` JSON shown above.
+
+---
+
+## Available Tools
+
+### `get_toc`
+
+> **Discover what's in the documentation.**
+
+Returns a structured table of contents for a package's README — headings, their
+hierarchy, and the line ranges they cover.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                            |
+| :-------- | :------- | :------- | :------------------------------------- |
+| `package` | `string` | Yes      | NPM package name (e.g., `"express"`)   |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"4.18.2"`, `"latest"`) |
+
+**Example call:**
+
+```json
+{
+  "name": "get_toc",
+  "arguments": {
+    "package": "zod",
+    "version": "3.23.8"
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "package": "zod",
+  "version": "3.23.8",
+  "entries": [
+    {
+      "depth": 1,
+      "title": "Zod",
+      "path": "Zod",
+      "startLine": 1,
+      "endLine": 14
+    },
+    {
+      "depth": 2,
+      "title": "Introduction",
+      "path": "Zod/Introduction",
+      "startLine": 15,
+      "endLine": 42
+    },
+    {
+      "depth": 2,
+      "title": "Installation",
+      "path": "Zod/Installation",
+      "startLine": 43,
+      "endLine": 78
+    }
+  ]
+}
+```
+
+### `get_topic`
+
+> **Read a specific section.**
+
+Fetches the raw Markdown content for a single section identified by its path
+from `get_toc`.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                              |
+| :-------- | :------- | :------- | :------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                         |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag   |
+| `path`    | `string` | Yes      | Section path from `get_toc` (e.g., `"Zod/Installation"`) |
+
+### `get_api_ref`
+
+> **Index the published API surface.**
+
+Returns a compact index of exported identifiers from published `.d.ts` files.
+Each entry is grouped by identifier name and lists its associated runtime and
+compile-time kinds.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                                            |
+| :-------- | :------- | :------- | :------------------------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                                       |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"3.23.8"`, `"latest"`) |
+
+### `get_declaration`
+
+> **Read the exact declaration body.**
+
+Returns the explicit TypeScript declaration text for an exported identifier.
+Use `get_api_ref` to discover names first, then fetch the full declaration body
+only when needed.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                                            |
+| :-------- | :------- | :------- | :------------------------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                                       |
+| `version` | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"3.23.8"`, `"latest"`) |
+| `name`    | `string` | Yes      | Exported identifier name (e.g., `"ZodType"`)                                         |
+
+### `compare_versions`
+
+> **See what changed between versions.**
+
+Diffs the documentation structure between two versions of a package, showing
+added, removed, and moved sections.
+
+**Parameters:**
+
+| Name      | Type     | Required | Description                                                                            |
+| :-------- | :------- | :------- | :------------------------------------------------------------------------------------- |
+| `package` | `string` | Yes      | NPM package name                                                                       |
+| `v_old`   | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"3.22.0"`, `"latest"`) |
+| `v_new`   | `string` | Yes      | NPM version string: exact version or published dist-tag (e.g., `"3.23.8"`, `"latest"`) |
+
+---
+
+## How It Works
+
+```
+You ask about express@4.18.2
+        │
+        ▼
+┌─────────────────┐
+│   Your AI Agent  │   "What middleware options are available?"
+│   (Claude, etc.) │
+└────────┬─────────┘
+         │  calls get_toc("express", "4.18.2")
+         ▼
+┌─────────────────┐
+│   soupChop    │   MCP Server (runs locally on stdio)
+└────────┬─────────┘
+         │
+    ┌────┴─────────────────────────┐
+    │  Is it cached on disk?       │
+    │                              │
+    │  YES → read from             │
+    │  ~/.cache/soup-chop/       │
+    │  express/4.18.2/README.md    │
+    │                              │
+    │  NO → fetch from             │
+    │  unpkg.com/express@4.18.2/   │
+    │  README.md                   │
+    │  then cache it.              │
+    └────┬─────────────────────────┘
+         │
+         ▼
+┌─────────────────┐
+│   Remark AST     │   Parses Markdown into a heading tree
+│   Parser         │   with line ranges for each section
+└────────┬─────────┘
+         │
+         ▼
+    Structured TOC returned to the AI
+    (only metadata — not the full README)
+```
+
+**Key design decisions:**
+
+- **Version-scoped caching** — Each `package@version` pair is cached independently.
+  Since published NPM versions are immutable, the cache never goes stale.
+- **No API keys required** — Everything runs locally. No LLM calls, no embeddings
+  API, no external services beyond UNPKG (a public CDN).
+- **Surgical delivery** — The AI gets a *table of contents*, not the full README.
+  It can then request only the section it needs, keeping context windows lean.
+
+---
+
+## Configuration
+
+### Cache Location
+
+soupChop uses [`env-paths`](https://github.com/sindresorhus/env-paths) to store
+cached documentation in the standard OS-specific cache directory:
+
+| OS      | Path                                      |
+| :------ | :---------------------------------------- |
+| Linux   | `~/.cache/soup-chop/`                    |
+| macOS   | `~/Library/Caches/soup-chop/`            |
+| Windows | `%LOCALAPPDATA%\soup-chop\Cache\`        |
+
+Cache is organized as:
+
+```
+~/.cache/soup-chop/
+├── express/
+│   └── 4.18.2/
+│       └── README.md
+├── zod/
+│   └── 3.23.8/
+│       └── README.md
+└── ...
+```
+
+To clear the cache, simply delete the directory.
+
+---
+
+## Examples
+
+### Example 1 — Exploring a new library
+
+> **You:** "I want to use `zod` for form validation. What does it offer?"
+>
+> **AI** *(calls `get_toc("zod", "3.23.8")`)*: "Here's what Zod's documentation
+> covers: Introduction, Installation, Basic Usage, Primitives, Coercion, Literals,
+> Strings, Numbers, ..."
+>
+> **You:** "Tell me about coercion."
+>
+> **AI** *(calls `get_topic("zod", "3.23.8", "Zod/Coercion")`)*: "Zod provides
+> coercion methods that automatically transform input data..."
+
+### Example 2 — Debugging a version mismatch
+
+> **You:** "This code worked in express 4 but breaks in express 5."
+>
+> **AI** *(calls `compare_versions("express", "4.18.2", "5.0.0")`)*: "Several
+> sections have changed between these versions. The 'Middleware' section was
+> reorganized and 'Error Handling' has new subsections..."
+
+### Example 3 — Getting accurate type information
+
+> **You:** "What's the actual type signature for `z.object`?"
+>
+> **AI** *(calls `get_api_ref("zod", "3.23.8")`)*: "I found `object` in the
+> published API index. It is exported as a function."
+>
+> **AI** *(calls `get_declaration("zod", "3.23.8", "object")`)*: "Here is the
+> explicit declaration from the published type definitions..."
+
+---
+
+## Requirements
+
+- **Node.js** 20 or later
+- An MCP-compatible AI client (Claude Desktop, Cursor, Windsurf, etc.)
+
+---
+
+## FAQ
+
+### Why not just paste the README into the chat?
+
+Three reasons:
+
+1. **Context window waste.** A typical README is 5,000–50,000 tokens. soupChop
+   delivers only the section the AI needs — often under 500 tokens.
+2. **Version accuracy.** You'd have to find and paste the README for the exact
+   version you're using. soupChop does this automatically.
+3. **Automation.** The AI can explore documentation *on its own*, without you
+   acting as a copy-paste intermediary.
+
+### Why UNPKG instead of the npm registry API?
+
+UNPKG serves individual files from published packages via a simple URL scheme
+(`unpkg.com/pkg@version/file`). The npm registry API returns package metadata
+but not file contents directly. UNPKG gives us exactly what we need with a
+single HTTP request.
+
+### Does this work with private packages?
+
+Not yet. The current version only supports packages published to the public npm
+registry via UNPKG. Private registry support is on the roadmap.
+
+### What if the package has no README?
+
+soupChop returns a clear error message indicating that no README was found for
+the requested package and version. The AI can then inform you and suggest
+alternative documentation sources.
+
+### Is my data sent anywhere?
+
+**No.** soupChop runs entirely on your machine. The only external request is to
+`unpkg.com` to fetch package files — the same CDN used by millions of
+developers daily. No telemetry, no analytics, no API keys.
+
+---
+
+## License
+
+[MIT](LICENSE)
