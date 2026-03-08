@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { selectPackageDocPaths, selectTopLevelDocPaths } from './discoverSources.js';
-import { buildSearchIndex, deserializeSearchIndex, readCachedSearchIndex, searchIndex, serializeSearchIndex, tokenize, writeCachedSearchIndex } from './searchDocs.js';
+import { buildSearchIndex, deserializeSearchIndex, readCachedSearchIndex, searchExampleIndex, searchIndex, serializeSearchIndex, tokenize, writeCachedSearchIndex } from './searchDocs.js';
 import type { SearchChunk } from './types.js';
 
 const CHUNKS: SearchChunk[] = [
@@ -14,8 +14,14 @@ const CHUNKS: SearchChunk[] = [
     title: 'State Tracking',
     path: 'Guides/State Tracking',
     startLine: 10,
-    endLine: 20,
-    content: 'Track state changes with subscribers and state snapshots.',
+    endLine: 24,
+    content: [
+      'Track state changes with subscribers and state snapshots.',
+      '',
+      '```ts',
+      'trackStateChanges();',
+      '```',
+    ].join('\n'),
   },
   {
     chunkId: '2',
@@ -87,6 +93,9 @@ describe('searchIndex', () => {
     assert.equal(results[0]?.path, 'Guides/State Tracking');
     assert.equal(results[0]?.origin, 'README.md');
     assert.equal(results[0]?.topicId, 'README.md#Guides/State Tracking');
+    assert.equal(results[0]?.hasExamples, true);
+    assert.equal(results[0]?.exampleCount, 1);
+    assert.deepEqual(results[0]?.exampleLanguages, ['ts']);
     assert.ok(results[0].score >= results[1].score);
   });
 
@@ -124,6 +133,17 @@ describe('searchIndex', () => {
 
   it('returns an empty result set for stopword-only queries', () => {
     assert.deepEqual(searchIndex(buildSearchIndex(CHUNKS), 'the and of', 5), []);
+  });
+
+  it('returns section-centered example search results with attached examples', () => {
+    const results = searchExampleIndex(buildSearchIndex(CHUNKS), 'track state changes', 3);
+
+    assert.equal(results.length, 1);
+    assert.equal(results[0]?.path, 'Guides/State Tracking');
+    assert.equal(results[0]?.exampleCount, 1);
+    assert.deepEqual(results[0]?.exampleLanguages, ['ts']);
+    assert.equal(results[0]?.examples[0]?.code, 'trackStateChanges();');
+    assert.equal(results[0]?.examples[0]?.topicId, 'README.md#Guides/State Tracking');
   });
 });
 

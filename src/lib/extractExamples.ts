@@ -1,4 +1,6 @@
-import { fetchMarkdownFileFromTarget, normalizeMarkdownOrigin } from './fetchReadme.js';
+import type { DiscoverSourcesOptions } from './discoverSources.js';
+import { getSourceContentFromTarget } from './discoverSources.js';
+import { normalizeMarkdownOrigin } from './fetchReadme.js';
 import { extractToc } from './extractToc.js';
 import type { PackageTargetInput, ResolvedPackageTarget } from './packageTarget.js';
 import { resolvePackageTarget } from './packageTarget.js';
@@ -57,13 +59,19 @@ function isClosingFence(line: string, marker: string): boolean {
   return match !== null && match[1][0] === marker[0] && match[1].length >= marker.length;
 }
 
-export function extractExamples(markdown: string, path = 'README.md', origin = 'README.md'): CodeExample[] {
-  const window = resolveExampleWindow(markdown, path, origin);
+interface ExampleExtractionContext {
+  origin: string;
+  path: string;
+  startLine: number;
+  topicId: string;
+}
+
+export function extractExamplesFromContent(markdown: string, context: ExampleExtractionContext): CodeExample[] {
   const lines = markdown.split('\n');
   const examples: CodeExample[] = [];
   let openFence: { codeStartLine: number; info: string; marker: string; startLine: number } | null = null;
 
-  for (let lineNumber = window.startLine; lineNumber <= window.endLine; lineNumber += 1) {
+  for (let lineNumber = 1; lineNumber <= lines.length; lineNumber += 1) {
     const line = lines[lineNumber - 1] ?? '';
     if (openFence === null) {
       const fence = parseFence(line);
@@ -86,12 +94,12 @@ export function extractExamples(markdown: string, path = 'README.md', origin = '
     const code = lines.slice(openFence.codeStartLine - 1, lineNumber - 1).join('\n').trim();
     examples.push({
       code,
-      endLine: lineNumber,
+      endLine: context.startLine + lineNumber - 1,
       language: languageToken.length > 0 ? languageToken : null,
-      origin: window.origin,
-      path: window.path,
-      startLine: openFence.startLine,
-      topicId: window.topicId,
+      origin: context.origin,
+      path: context.path,
+      startLine: context.startLine + openFence.startLine - 1,
+      topicId: context.topicId,
     });
     openFence = null;
   }
@@ -99,7 +107,20 @@ export function extractExamples(markdown: string, path = 'README.md', origin = '
   return examples.filter((example) => example.code.length > 0);
 }
 
-export async function getExamplesFromTarget(target: ResolvedPackageTarget, path?: string, origin?: string, topicId?: string): Promise<GetExamplesResponse> {
+export function extractExamples(markdown: string, path = 'README.md', origin = 'README.md'): CodeExample[] {
+  const window = resolveExampleWindow(markdown, path, origin);
+  return extractExamplesFromContent(
+    markdown.split('\n').slice(window.startLine - 1, window.endLine).join('\n'),
+    {
+      origin: window.origin,
+      path: window.path,
+      startLine: window.startLine,
+      topicId: window.topicId,
+    },
+  );
+}
+
+export async function getExamplesFromTarget(target: ResolvedPackageTarget, path?: string, origin?: string, topicId?: string, options: DiscoverSourcesOptions = {}): Promise<GetExamplesResponse> {
   const selection = topicId !== undefined || path !== undefined || origin !== undefined
     ? resolveTopicSelection(path, origin, topicId)
     : {
@@ -107,7 +128,7 @@ export async function getExamplesFromTarget(target: ResolvedPackageTarget, path?
         path: 'README.md',
         topicId: buildTopicId('README.md'),
       };
-  const markdown = await fetchMarkdownFileFromTarget(target, selection.origin);
+  const markdown = await getSourceContentFromTarget(target, selection.origin, options);
   return {
     examples: extractExamples(markdown, selection.path, selection.origin),
     origin: selection.origin,
@@ -119,5 +140,5 @@ export async function getExamplesFromTarget(target: ResolvedPackageTarget, path?
 }
 
 export async function getExamplesWithTarget(input: PackageTargetInput, path?: string, origin?: string, topicId?: string): Promise<GetExamplesResponse> {
-  return getExamplesFromTarget(await resolvePackageTarget(input), path, origin, topicId);
+  return getExamplesFromTarget(await resolvePackageTarget(input), path, origin, topicId, { docsUrl: input.docs_url });
 }

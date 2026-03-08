@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
-import { buildConfigSnippet, configureClient, getSupportedAutoConfigClientIds, listClientEntries, prepareClientConfig, resolveClient } from './lib/clientConfig.js';
+import { buildConfigSnippet, prepareClientConfig, getSupportedSetupClientIds, listClientEntries, resolveClient, setupClient } from './lib/clientConfig.js';
 import { parseConfigureArgs } from './lib/configureArgs.js';
+import { formatInstallMcpCommand } from './lib/installMcp.js';
 import { runStdioServer } from './server.js';
 
 function parseClientsArgs(args: string[]): { json: boolean } {
@@ -17,18 +18,18 @@ function parseClientsArgs(args: string[]): { json: boolean } {
 }
 
 function usage(): string {
-  const supported = getSupportedAutoConfigClientIds().join(', ');
+  const supported = getSupportedSetupClientIds().join(', ');
   return [
     'soup-chop <command>',
     '',
     'Commands:',
     '  serve                     Run the MCP server over stdio',
     '  configure <client> [--project|--global] [--dry-run|--print] [--local-build]',
-    '                            Write soup-chop into a supported client config',
-    '  clients [--json]          List documented clients and auto-config support',
+    '                            Configure soup-chop in a supported client',
+    '  clients [--json]          List documented clients and setup support',
     '  help                      Show this help message',
     '',
-    `Auto-config clients: ${supported}`,
+    `Direct setup clients: ${supported}`,
   ].join('\n');
 }
 
@@ -56,9 +57,12 @@ async function main(): Promise<void> {
   }
 
   if (command === 'configure') {
-    const { client, scope, localBuild, outputMode } = parseConfigureArgs(rest, getSupportedAutoConfigClientIds());
+    const { client, scope, localBuild, outputMode } = parseConfigureArgs(rest, getSupportedSetupClientIds());
+    const resolvedClient = resolveClient(client);
+    const server = localBuild
+      ? { command: 'node', args: [new URL('../index.js', import.meta.url).pathname, 'serve'] }
+      : { command: 'npx', args: ['soup-chop', 'serve'] };
     if (outputMode === 'print') {
-      const resolvedClient = resolveClient(client);
       const snippet = buildConfigSnippet(resolvedClient, { scope, localBuild });
       process.stdout.write(`${JSON.stringify(snippet, null, 2)}\n`);
       return;
@@ -69,8 +73,12 @@ async function main(): Promise<void> {
       process.stdout.write(prepared.content);
       return;
     }
-    const result = await configureClient(client, { scope, localBuild });
-    process.stdout.write(`Configured ${result.client.name} at ${result.path}\n`);
+    const outcome = await setupClient(client, { name: 'soup-chop', scope, server });
+    if (outcome.mode === 'cli-install') {
+      process.stdout.write(`Configured ${resolvedClient.name} via ${formatInstallMcpCommand(outcome.command, outcome.args)}\n`);
+    } else {
+      process.stdout.write(`Configured ${resolvedClient.name} at ${outcome.path}\n`);
+    }
     return;
   }
 

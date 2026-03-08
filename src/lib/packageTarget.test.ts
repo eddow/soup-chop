@@ -37,6 +37,7 @@ describe('resolvePackageTarget', () => {
       package: '@acme/alpha',
       version: '1.2.0',
       packageRoot,
+      workspaceRoot,
     });
   });
 

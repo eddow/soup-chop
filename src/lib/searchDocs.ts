@@ -1,16 +1,18 @@
 import { readCached, writeCache } from './cache.js';
-import { discoverSourcesFromTarget } from './discoverSources.js';
+import { describeCorpusDebug, discoverSourcesFromTarget } from './discoverSources.js';
+import type { DiscoverSourcesOptions } from './discoverSources.js';
+import { extractExamplesFromContent } from './extractExamples.js';
 import { extractMarkdownChunks } from './extractChunks.js';
 import { isExactVersion } from './isExactVersion.js';
 import type { PackageTargetInput, ResolvedPackageTarget } from './packageTarget.js';
 import { resolvePackageTarget } from './packageTarget.js';
 import { stemPorter } from './stemmer.js';
 import { buildTopicId } from './tocUtils.js';
-import type { SearchChunk, SearchDocsResponse, SearchDocsResult } from './types.js';
+import type { SearchChunk, SearchDocsResponse, SearchDocsResult, SearchExamplesResponse, SearchExamplesResult } from './types.js';
 
 const STOPWORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'how', 'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'to', 'with']);
 const FIELD_WEIGHTS = { title: 5, path: 3, body: 1 } as const;
-const SEARCH_INDEX_VERSION = 2;
+const SEARCH_INDEX_VERSION = 4;
 
 interface SerializedIndexedChunk {
   chunk: SearchChunk;
@@ -41,6 +43,12 @@ interface IndexedChunk {
 interface SearchIndex {
   chunks: IndexedChunk[];
   documentFrequencies: Map<string, number>;
+}
+
+interface RankedChunkEntry {
+  chunk: SearchChunk;
+  indexPosition: number;
+  score: number;
 }
 
 function searchIndexCacheFile(): string {
@@ -147,20 +155,20 @@ export async function writeCachedSearchIndex(pkg: string, version: string, index
   await writeCache(pkg, version, searchIndexCacheFile(), serializeSearchIndex(index));
 }
 
-async function resolveSearchIndex(target: ResolvedPackageTarget): Promise<SearchIndex> {
+async function resolveSearchIndex(target: ResolvedPackageTarget, options: DiscoverSourcesOptions = {}): Promise<SearchIndex> {
   const canCache = target.mode === 'npm' && isExactVersion(target.version);
-  if (canCache) {
+  if (canCache && options.docsUrl === undefined) {
     const cached = await readCachedSearchIndex(target.package, target.version);
     if (cached !== null) {
       return cached;
     }
   }
 
-  const sources = await discoverSourcesFromTarget(target);
+  const sources = await discoverSourcesFromTarget(target, options);
   const chunks = sources.flatMap((source) => extractMarkdownChunks(source));
   const index = buildSearchIndex(chunks);
 
-  if (canCache) {
+  if (canCache && options.docsUrl === undefined) {
     await writeCachedSearchIndex(target.package, target.version, index);
   }
 
@@ -195,7 +203,26 @@ function createPreview(content: string, queryTokens: string[], maxLength = 220):
   return start === 0 ? `${snippet}...` : `...${snippet}`;
 }
 
-export function searchIndex(index: SearchIndex, query: string, limit = 5): SearchDocsResult[] {
+function buildExampleMetadata(chunk: SearchChunk) {
+  const topicId = buildTopicId(chunk.origin, chunk.path);
+  const examples = extractExamplesFromContent(chunk.content, {
+    origin: chunk.origin,
+    path: chunk.path,
+    startLine: chunk.startLine,
+    topicId,
+  });
+  const exampleLanguages = [...new Set(examples.flatMap((example) => example.language === null ? [] : [example.language]))];
+  return {
+    exampleCount: examples.length,
+    exampleLanguages,
+    examples,
+    hasExamples: examples.length > 0,
+    lineCount: chunk.endLine - chunk.startLine + 1,
+    topicId,
+  };
+}
+
+function rankIndexEntries(index: SearchIndex, query: string): RankedChunkEntry[] {
   const queryTokens = [...new Set(tokenize(query))];
   if (queryTokens.length === 0) {
     return [];
@@ -203,7 +230,7 @@ export function searchIndex(index: SearchIndex, query: string, limit = 5): Searc
 
   const normalizedQuery = normalizeText(query);
   const documentCount = index.chunks.length;
-  const ranked = index.chunks
+  return index.chunks
     .map((entry, indexPosition) => {
       let score = 0;
       let matchedTokens = 0;
@@ -241,55 +268,115 @@ export function searchIndex(index: SearchIndex, query: string, limit = 5): Searc
       }
 
       return {
+        chunk: entry.chunk,
         indexPosition,
         score,
-        result: {
-          sourceKind: entry.chunk.sourceKind,
-          sourceTitle: entry.chunk.sourceTitle,
-          path: entry.chunk.path,
-          score,
-          startLine: entry.chunk.startLine,
-          endLine: entry.chunk.endLine,
-          preview: createPreview(entry.chunk.content, queryTokens),
-          origin: entry.chunk.origin,
-          topicId: buildTopicId(entry.chunk.origin, entry.chunk.path),
-        } satisfies SearchDocsResult,
-      };
+      } satisfies RankedChunkEntry;
     })
-    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .filter((entry): entry is RankedChunkEntry => entry !== null)
     .sort((left, right) => {
       if (right.score !== left.score) {
         return right.score - left.score;
       }
-      if (left.result.origin !== right.result.origin) {
-        return left.result.origin.localeCompare(right.result.origin);
+      if (left.chunk.origin !== right.chunk.origin) {
+        return left.chunk.origin.localeCompare(right.chunk.origin);
       }
-      if (left.result.path !== right.result.path) {
-        return left.result.path.localeCompare(right.result.path);
+      if (left.chunk.path !== right.chunk.path) {
+        return left.chunk.path.localeCompare(right.chunk.path);
       }
       return left.indexPosition - right.indexPosition;
-    })
+    });
+}
+
+export function searchIndex(index: SearchIndex, query: string, limit = 5): SearchDocsResult[] {
+  const queryTokens = [...new Set(tokenize(query))];
+  const ranked = rankIndexEntries(index, query).slice(0, Math.max(1, limit));
+
+  const maxScore = ranked[0]?.score ?? 1;
+  return ranked.map(({ chunk, score }) => {
+    const metadata = buildExampleMetadata(chunk);
+    return {
+      sourceKind: chunk.sourceKind,
+      sourceTitle: chunk.sourceTitle,
+      path: chunk.path,
+      score: Number((score / maxScore).toFixed(3)),
+      startLine: chunk.startLine,
+      endLine: chunk.endLine,
+      lineCount: metadata.lineCount,
+      preview: createPreview(chunk.content, queryTokens),
+      origin: chunk.origin,
+      topicId: metadata.topicId,
+      hasExamples: metadata.hasExamples,
+      exampleCount: metadata.exampleCount,
+      exampleLanguages: metadata.exampleLanguages,
+    } satisfies SearchDocsResult;
+  });
+}
+
+export function searchExampleIndex(index: SearchIndex, query: string, limit = 5): SearchExamplesResult[] {
+  const queryTokens = [...new Set(tokenize(query))];
+  const ranked = rankIndexEntries(index, query)
+    .map(({ chunk, indexPosition, score }) => ({
+      chunk,
+      indexPosition,
+      metadata: buildExampleMetadata(chunk),
+      score,
+    }))
+    .filter((entry) => entry.metadata.hasExamples)
     .slice(0, Math.max(1, limit));
 
   const maxScore = ranked[0]?.score ?? 1;
-  return ranked.map(({ result, score }) => ({
-    ...result,
+  return ranked.map(({ chunk, metadata, score }) => ({
+    endLine: chunk.endLine,
+    exampleCount: metadata.exampleCount,
+    exampleLanguages: metadata.exampleLanguages,
+    examples: metadata.examples.slice(0, 3),
+    lineCount: metadata.lineCount,
+    origin: chunk.origin,
+    path: chunk.path,
+    preview: createPreview(chunk.content, queryTokens),
     score: Number((score / maxScore).toFixed(3)),
-  }));
+    sourceKind: chunk.sourceKind,
+    sourceTitle: chunk.sourceTitle,
+    startLine: chunk.startLine,
+    topicId: metadata.topicId,
+  } satisfies SearchExamplesResult));
 }
 
-export async function searchDocsFromTarget(target: ResolvedPackageTarget, query: string, limit = 5): Promise<SearchDocsResponse> {
-  const index = await resolveSearchIndex(target);
+export async function searchDocsFromTarget(target: ResolvedPackageTarget, query: string, limit = 5, options: DiscoverSourcesOptions = {}): Promise<SearchDocsResponse> {
+  const index = await resolveSearchIndex(target, options);
+  const debug = target.mode === 'local'
+    ? (() => discoverSourcesFromTarget(target, options).then((sources) => describeCorpusDebug(target, sources)))()
+    : undefined;
   return {
     package: target.package,
     version: target.version,
     query,
     results: searchIndex(index, query, limit),
+    debug: debug === undefined ? undefined : await debug,
+  };
+}
+
+export async function searchExamplesFromTarget(target: ResolvedPackageTarget, query: string, limit = 5, options: DiscoverSourcesOptions = {}): Promise<SearchExamplesResponse> {
+  const index = await resolveSearchIndex(target, options);
+  const debug = target.mode === 'local'
+    ? (() => discoverSourcesFromTarget(target, options).then((sources) => describeCorpusDebug(target, sources)))()
+    : undefined;
+  return {
+    package: target.package,
+    version: target.version,
+    query,
+    results: searchExampleIndex(index, query, limit),
+    debug: debug === undefined ? undefined : await debug,
   };
 }
 
 export async function searchDocsWithTarget(input: PackageTargetInput, query: string, limit = 5): Promise<SearchDocsResponse> {
-  return searchDocsFromTarget(await resolvePackageTarget(input), query, limit);
+  return searchDocsFromTarget(await resolvePackageTarget(input), query, limit, { docsUrl: input.docs_url });
+}
+
+export async function searchExamplesWithTarget(input: PackageTargetInput, query: string, limit = 5): Promise<SearchExamplesResponse> {
+  return searchExamplesFromTarget(await resolvePackageTarget(input), query, limit, { docsUrl: input.docs_url });
 }
 
 export async function searchDocs(pkg: string, version: string, query: string, limit = 5): Promise<SearchDocsResponse> {

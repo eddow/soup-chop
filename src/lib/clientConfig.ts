@@ -1,14 +1,29 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { formatInstallMcpCommand, installMcp, type McpInstallCommand, type SpawnLike } from './installMcp.js';
+
+export type { SpawnLike };
 
 export type ClientConfigScope = 'global' | 'project';
 
-export interface McpServerConfig {
+export interface McpStdioServer {
+  type?: 'stdio';
   command: string;
   args: string[];
   env?: Record<string, string>;
 }
+
+export interface McpUrlServer {
+  type: 'http' | 'sse';
+  url: string;
+  headers?: Record<string, string>;
+}
+
+export type McpServer = McpStdioServer | McpUrlServer;
+
+/** @deprecated Use McpServer instead */
+export type McpServerConfig = McpStdioServer;
 
 export interface SoupChopClient {
   id: string;
@@ -42,7 +57,20 @@ export interface PreparedConfig {
   content: string;
 }
 
-export type ClientMode = 'auto-config' | 'implemented elsewhere' | 'documented' | 'planned';
+export type ClientMode = 'auto-config' | 'cli-install' | 'implemented elsewhere' | 'documented' | 'planned';
+
+export type SetupOutcome =
+  | { mode: 'cli-install'; command: string; args: string[] }
+  | { mode: 'auto-config'; path: string; created: boolean };
+
+export interface SetupOptions {
+  /** The name under which the server will be registered in the client config or CLI. */
+  name: string;
+  scope?: ClientConfigScope;
+  cwd?: string;
+  server: McpServer;
+  spawnImpl?: SpawnLike;
+}
 
 export interface ClientListEntry {
   id: string;
@@ -94,6 +122,17 @@ function buildSoupChopServer(options: ConfigureOptions = {}): McpServerConfig {
   };
 }
 
+export function buildClientInstallCommand(client: SoupChopClient, options: ConfigureOptions = {}): McpInstallCommand | null {
+  if (client.id === 'claude-code') {
+    const server = buildSoupChopServer(options);
+    return {
+      command: 'claude',
+      args: ['mcp', 'add', 'soup-chop', server.command, '--', ...server.args],
+    };
+  }
+  return null;
+}
+
 export const CLIENTS: SoupChopClient[] = [
   {
     id: 'windsurf',
@@ -125,7 +164,7 @@ export const CLIENTS: SoupChopClient[] = [
   {
     id: 'claude-code',
     name: 'Claude Code',
-    status: 'documented',
+    status: 'implemented',
     scope: 'ui',
     notes: 'Official docs recommend claude mcp add or plugin installation rather than direct file editing.',
     format: 'manual',
@@ -255,10 +294,17 @@ function getDocumentedClientTargets(client: SoupChopClient): string[] {
 }
 
 function getClientDisplayPath(client: SoupChopClient, options: ConfigureOptions = {}): string {
+  const installCommand = buildClientInstallCommand(client, options);
+  if (installCommand) {
+    return formatInstallMcpCommand(installCommand.command, installCommand.args);
+  }
   return resolveClientConfigPath(client, options) ?? getDocumentedClientTargets(client)[0] ?? 'UI-managed';
 }
 
 export function getClientMode(client: SoupChopClient, options: ConfigureOptions = {}): ClientMode {
+  if (buildClientInstallCommand(client, options)) {
+    return 'cli-install';
+  }
   if (client.status === 'implemented' && resolveClientConfigPath(client, options) !== null) {
     return 'auto-config';
   }
@@ -285,8 +331,11 @@ export function listClientEntries(options: ConfigureOptions = {}): ClientListEnt
 
 export function getClientSetupGuidance(client: SoupChopClient, options: ConfigureOptions = {}): string {
   const entry = listClientEntries(options).find((candidate) => candidate.id === client.id);
+  const installCommand = buildClientInstallCommand(client, options);
   const targets = getDocumentedClientTargets(client);
-  const targetText = targets.length > 0 ? targets.join(', ') : entry?.displayPath ?? 'UI-managed';
+  const targetText = installCommand
+    ? formatInstallMcpCommand(installCommand.command, installCommand.args)
+    : targets.length > 0 ? targets.join(', ') : entry?.displayPath ?? 'UI-managed';
   return `Documented target: ${targetText}. ${client.notes} See \`soup-chop clients\` for the full client matrix.`;
 }
 
@@ -431,4 +480,84 @@ export function getSupportedAutoConfigClients(options: ConfigureOptions = {}): S
 
 export function getSupportedAutoConfigClientIds(options: ConfigureOptions = {}): string[] {
   return getSupportedAutoConfigClients(options).map((client) => client.id);
+}
+
+export function getSupportedSetupClients(options: ConfigureOptions = {}): SoupChopClient[] {
+  return CLIENTS.filter((client) => {
+    const mode = getClientMode(client, options);
+    return mode === 'auto-config' || mode === 'cli-install';
+  });
+}
+
+export function getSupportedSetupClientIds(options: ConfigureOptions = {}): string[] {
+  return getSupportedSetupClients(options).map((client) => client.id);
+}
+
+export async function setupClient(id: string, options: SetupOptions): Promise<SetupOutcome> {
+  const client = resolveClient(id);
+  const installCommand = buildClientInstallCommandForServer(client, options.name, options.server);
+  if (installCommand) {
+    if (options.scope) {
+      throw new Error(`Client ${client.name} is installed via its own CLI. Omit scope and rerun.`);
+    }
+    await installMcp(installCommand.command, installCommand.args, {
+      stdio: 'inherit',
+      spawnImpl: options.spawnImpl,
+    });
+    return { mode: 'cli-install', command: installCommand.command, args: installCommand.args };
+  }
+  const scope = options.scope ?? getDefaultClientConfigScope(client);
+  if (!scope) {
+    throw new Error(`Client ${client.name} is not automatically configurable. ${getClientSetupGuidance(client)}`);
+  }
+  const path = resolveClientConfigPath(client, { scope, cwd: options.cwd });
+  if (!path) {
+    throw new Error(`Client ${client.name} does not expose a stable file path for automatic configuration.`);
+  }
+  const { root, existed } = await readConfig(path);
+  const updated = buildConfiguredRootForServer(root, client, options.name, options.server);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+  return { mode: 'auto-config', path, created: !existed };
+}
+
+function isStdioServer(server: McpServer): server is McpStdioServer {
+  return !('url' in server);
+}
+
+function buildClientInstallCommandForServer(client: SoupChopClient, name: string, server: McpServer): McpInstallCommand | null {
+  if (client.id === 'claude-code') {
+    if (!isStdioServer(server)) {
+      throw new Error(`Client ${client.name} CLI installer only supports stdio servers. Use a stdio server config.`);
+    }
+    return {
+      command: 'claude',
+      args: ['mcp', 'add', name, server.command, '--', ...server.args],
+    };
+  }
+  return null;
+}
+
+function serializeServerForFormat(server: McpServer, format: 'mcpServers' | 'servers'): Record<string, unknown> {
+  if (isStdioServer(server)) {
+    const { type: _type, ...rest } = server;
+    return rest as Record<string, unknown>;
+  }
+  if (format === 'servers') {
+    return { type: server.type, url: server.url, ...(server.headers ? { headers: server.headers } : {}) };
+  }
+  return { url: server.url, ...(server.headers ? { headers: server.headers } : {}) };
+}
+
+function buildConfiguredRootForServer(root: Record<string, unknown>, client: SoupChopClient, name: string, server: McpServer): Record<string, unknown> {
+  if (client.format === 'manual') {
+    throw new Error(`Client ${client.name} is not file-configurable automatically. ${getClientSetupGuidance(client)}`);
+  }
+  const key = client.format;
+  const existing = root[key];
+  const servers = existing && typeof existing === 'object' && !Array.isArray(existing)
+    ? { ...(existing as Record<string, unknown>) }
+    : {};
+  servers[name] = serializeServerForFormat(server, key);
+  return { ...root, [key]: servers };
 }

@@ -1,4 +1,4 @@
-import type { SearchSourceKind } from '../types.js';
+import type { CorpusDebugMetadata, SearchSourceKind } from '../types.js';
 
 export type FindingKind = 'traps' | 'performance' | 'deprecations' | 'constraints' | 'security';
 
@@ -50,4 +50,5 @@ export interface MincerResponse {
   version: string;
   kind: FindingKind;
   findings: Finding[];
+  debug?: CorpusDebugMetadata;
 }

@@ -1,14 +1,30 @@
 import { readdir } from 'node:fs/promises';
 import { basename, posix, relative, resolve } from 'node:path';
-import { readCached, writeCache } from './cache.js';
+import { cachePath, readCached, writeCache } from './cache.js';
+import { crawlDocsSite, detectDocsUrl, detectPagesUrl, isWebsiteOrigin } from './fetchWebsite.js';
+import { extractJsDocFromContent } from './extractJsDoc.js';
+import { discoverSourceCodeFetcher, type SourceFile } from './fetchSourceCode.js';
 import { fetchMarkdownFileFromTarget, fetchReadmeFromTarget } from './fetchReadme.js';
 import { isExactVersion } from './isExactVersion.js';
 import type { RemotePackageTarget, ResolvedPackageTarget } from './packageTarget.js';
-import type { SearchSource, SearchSourceKind } from './types.js';
+import type { CorpusDebugMetadata, ListSourcesResponse, SearchSource, SearchSourceKind, SourceCatalogEntry } from './types.js';
 
 const UNPKG_BASE = 'https://unpkg.com';
-const SOURCE_MANIFEST_VERSION = 1;
+const SOURCE_MANIFEST_VERSION = 3;
 const TOP_LEVEL_DOC_ALLOWLIST = new Set(['API.MD', 'FAQ.MD', 'MIGRATING.MD', 'UPGRADING.MD', 'CHANGELOG.MD', 'CONTRIBUTING.MD']);
+const LOCAL_TS_DIR_EXCLUDES = new Set(['.git', '.windsurf', 'coverage', 'dist', 'dist-test', 'node_modules', 'sandbox']);
+
+interface PackageJsonLike {
+  name?: unknown;
+  homepage?: unknown;
+  repository?: unknown;
+  dependencies?: unknown;
+  peerDependencies?: unknown;
+}
+
+export interface DiscoverSourcesOptions {
+  docsUrl?: string;
+}
 
 interface CachedSourceManifestEntry {
   sourceId: string;
@@ -34,6 +50,15 @@ interface UnpkgMetaResponse {
 interface LocalDocFile {
   origin: string;
   sourceKind: SearchSourceKind;
+}
+
+interface RemotePackageFile {
+  path: string;
+}
+
+interface WorkspacePackageRecord {
+  name: string;
+  root: string;
 }
 
 function normalizeOrigin(origin: string): string {
@@ -68,6 +93,307 @@ function createSource(sourceKind: SearchSourceKind, origin: string, content: str
     origin: normalized,
     title: posix.basename(normalized),
     content,
+  };
+}
+
+function mapSourceKind(source: SearchSource, sourceKind: SearchSourceKind, originPrefix?: string): SearchSource {
+  const origin = originPrefix === undefined ? source.origin : `${originPrefix}/${source.origin}`;
+  return createSourceWithTitle(sourceKind, origin, source.title, source.content);
+}
+
+function createSourceWithTitle(sourceKind: SearchSourceKind, origin: string, title: string, content: string): SearchSource {
+  const normalized = normalizeOrigin(origin);
+  return {
+    sourceId: createSourceId(normalized),
+    sourceKind,
+    origin: normalized,
+    title,
+    content,
+  };
+}
+
+function countLines(content: string): number {
+  return content.length === 0 ? 0 : content.split('\n').length;
+}
+
+async function discoverWebsiteSources(readme: string, options: DiscoverSourcesOptions = {}): Promise<SearchSource[]> {
+  const docsUrl = options.docsUrl ?? detectDocsUrl(readme);
+  if (docsUrl === undefined || docsUrl === null) {
+    return [];
+  }
+  return crawlDocsSite(docsUrl);
+}
+
+async function discoverWebsiteSourcesFromTarget(target: ResolvedPackageTarget, readme: string, canCache: boolean, options: DiscoverSourcesOptions = {}): Promise<SearchSource[]> {
+  const docsUrl = await detectResolvedDocsUrl(target, readme, canCache, options.docsUrl);
+  if (docsUrl === null) {
+    return [];
+  }
+  return crawlDocsSite(docsUrl);
+}
+
+async function discoverWikiSourcesFromTarget(target: ResolvedPackageTarget, canCache: boolean): Promise<SearchSource[]> {
+  const packageJson = await readPackageJsonFromTarget(target, canCache);
+  const wikiUrl = detectWikiUrl(packageJson);
+  if (wikiUrl === null) {
+    return [];
+  }
+  try {
+    const sources = await crawlDocsSite(wikiUrl);
+    return sources.map((source) => mapSourceKind(source, 'wiki_doc', 'wiki'));
+  } catch {
+    return [];
+  }
+}
+
+function isPackageJsonLike(value: unknown): value is PackageJsonLike {
+  return typeof value === 'object' && value !== null;
+}
+
+function readRepositoryUrl(repository: unknown): string | null {
+  if (typeof repository === 'string' && repository.trim().length > 0) {
+    return repository.trim();
+  }
+  if (typeof repository === 'object' && repository !== null && 'url' in repository && typeof repository.url === 'string' && repository.url.trim().length > 0) {
+    return repository.url.trim();
+  }
+  return null;
+}
+
+function normalizeRepositoryUrl(raw: string): URL | null {
+  const trimmed = raw.trim().replace(/^git\+/, '').replace(/\.git$/i, '');
+  const scpMatch = trimmed.match(/^git@([^:]+):(.+)$/);
+  if (scpMatch) {
+    return new URL(`https://${scpMatch[1]}/${scpMatch[2]}`);
+  }
+  try {
+    return new URL(trimmed);
+  } catch {
+    return null;
+  }
+}
+
+function detectWikiUrl(packageJson: PackageJsonLike): string | null {
+  const repositoryUrl = readRepositoryUrl(packageJson.repository);
+  if (repositoryUrl === null) {
+    return null;
+  }
+  const normalized = normalizeRepositoryUrl(repositoryUrl);
+  if (normalized === null) {
+    return null;
+  }
+
+  const segments = normalized.pathname.replace(/^\/+/,'').split('/').filter((segment) => segment.length > 0);
+  if (segments.length < 2) {
+    return null;
+  }
+  const owner = segments[0]!;
+  const repo = segments[1]!;
+
+  if (/github\.com$/i.test(normalized.hostname)) {
+    return `https://github.com/${owner}/${repo}/wiki`;
+  }
+  if (/gitlab\.com$/i.test(normalized.hostname)) {
+    return `https://gitlab.com/${owner}/${repo}/-/wikis/home`;
+  }
+  return null;
+}
+
+async function readPackageJsonFromTarget(target: ResolvedPackageTarget, canCache: boolean): Promise<PackageJsonLike> {
+  if (target.mode === 'local') {
+    const raw = await fetchMarkdownFileFromTarget(target, 'package.json');
+    const parsed = JSON.parse(raw) as unknown;
+    return isPackageJsonLike(parsed) ? parsed : {};
+  }
+
+  const cacheKey = 'package.json';
+  if (canCache) {
+    const cached = await readCached(target.package, target.version, cacheKey);
+    if (cached !== null) {
+      const parsed = JSON.parse(cached) as unknown;
+      return isPackageJsonLike(parsed) ? parsed : {};
+    }
+  }
+
+  const response = await fetch(`${UNPKG_BASE}/${target.package}@${target.version}/package.json`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch package.json for ${target.package}@${target.version}: ${response.status} ${response.statusText}`);
+  }
+
+  const raw = await response.text();
+  if (canCache) {
+    await writeCache(target.package, target.version, cacheKey, raw);
+  }
+  const parsed = JSON.parse(raw) as unknown;
+  return isPackageJsonLike(parsed) ? parsed : {};
+}
+
+async function detectResolvedDocsUrl(target: ResolvedPackageTarget, readme: string, canCache: boolean, explicitDocsUrl?: string): Promise<string | null> {
+  if (explicitDocsUrl !== undefined) {
+    return explicitDocsUrl;
+  }
+
+  const packageJson = await readPackageJsonFromTarget(target, canCache);
+  const pagesUrl = detectPagesUrl(packageJson);
+  if (pagesUrl !== null) {
+    return pagesUrl;
+  }
+
+  return detectDocsUrl(readme);
+}
+
+async function discoverJsDocSourcesFromTarget(
+  target: ResolvedPackageTarget,
+  packageJson: PackageJsonLike,
+  canCache: boolean
+): Promise<SearchSource[]> {
+  const fetcher = await discoverSourceCodeFetcher(target, packageJson, { canCache });
+  if (fetcher === null) {
+    return [];
+  }
+  
+  try {
+    const files = await fetcher.fetchAll();
+    if (files.length === 0 || files.length > 500) {
+      return [];
+    }
+    
+    const sections = files.flatMap((file: SourceFile) => 
+      extractJsDocFromContent({ content: file.content, origin: file.path })
+    );
+    
+    return sections.map((section) => createSource('source_jsdoc', section.origin, section.content));
+  } catch {
+    return [];
+  }
+}
+
+// Legacy functions kept for backward compatibility - now delegate to unified function
+async function discoverJsDocSourcesFromLocalTarget(
+  target: Extract<ResolvedPackageTarget, { mode: 'local' }>,
+  packageJson: PackageJsonLike
+): Promise<SearchSource[]> {
+  return discoverJsDocSourcesFromTarget(target, packageJson, false);
+}
+
+async function discoverJsDocSourcesFromRemoteTarget(
+  target: RemotePackageTarget,
+  canCache: boolean,
+  packageJson: PackageJsonLike
+): Promise<SearchSource[]> {
+  return discoverJsDocSourcesFromTarget(target, packageJson, canCache);
+}
+
+function findSourceByOrigin(sources: SearchSource[], origin: string): SearchSource | undefined {
+  return sources.find((source) => source.origin === normalizeOrigin(origin));
+}
+
+export function buildSourceCatalogEntries(sources: SearchSource[]): SourceCatalogEntry[] {
+  return sources.map((source) => ({
+    sourceId: source.sourceId,
+    sourceKind: source.sourceKind,
+    origin: source.origin,
+    title: source.title,
+    lineCount: countLines(source.content),
+  }));
+}
+
+async function collectWorkspacePackages(workspaceRoot: string): Promise<WorkspacePackageRecord[]> {
+  const packages: WorkspacePackageRecord[] = [];
+
+  async function visit(directory: string): Promise<void> {
+    const entries = await readdir(directory, { withFileTypes: true });
+    const packageJsonEntry = entries.find((entry) => entry.isFile() && entry.name === 'package.json');
+    if (packageJsonEntry) {
+      try {
+        const raw = await fetchMarkdownFileFromTarget({ mode: 'local', package: basename(directory), version: 'local', packageRoot: directory }, 'package.json');
+        const parsed = JSON.parse(raw) as unknown;
+        if (isPackageJsonLike(parsed) && typeof parsed.name === 'string' && parsed.name.trim().length > 0) {
+          packages.push({ name: parsed.name.trim(), root: directory });
+        }
+      } catch {
+      }
+    }
+
+    await Promise.all(entries.map(async (entry) => {
+      if (!entry.isDirectory() || LOCAL_TS_DIR_EXCLUDES.has(entry.name)) {
+        return;
+      }
+      await visit(resolve(directory, entry.name));
+    }));
+  }
+
+  await visit(workspaceRoot);
+  return packages.sort((left, right) => left.name.localeCompare(right.name) || left.root.localeCompare(right.root));
+}
+
+function readDependencyNames(packageJson: PackageJsonLike): string[] {
+  const dependencyMaps = [packageJson.dependencies, packageJson.peerDependencies];
+  return [...new Set(dependencyMaps.flatMap((value) => {
+    if (typeof value !== 'object' || value === null) {
+      return [] as string[];
+    }
+    return Object.keys(value as Record<string, unknown>);
+  }))].sort((left, right) => left.localeCompare(right));
+}
+
+async function discoverWorkspaceDependencySources(target: Extract<ResolvedPackageTarget, { mode: 'local' }>): Promise<SearchSource[]> {
+  if (target.workspaceRoot === undefined) {
+    return [];
+  }
+
+  const packageJson = await readPackageJsonFromTarget(target, false);
+  const dependencyNames = new Set(readDependencyNames(packageJson));
+  if (dependencyNames.size === 0) {
+    return [];
+  }
+
+  const workspacePackages = await collectWorkspacePackages(target.workspaceRoot);
+  const dependencyPackages = workspacePackages.filter((entry) => entry.name !== target.package && dependencyNames.has(entry.name));
+  const sources = await Promise.all(dependencyPackages.map(async (dependency) => {
+    const files = await collectLocalDocFiles(dependency.root);
+    return Promise.all(files.map(async (file) => {
+      const dependencyTarget: Extract<ResolvedPackageTarget, { mode: 'local' }> = {
+        mode: 'local',
+        package: dependency.name,
+        version: 'local',
+        packageRoot: dependency.root,
+        workspaceRoot: target.workspaceRoot,
+      };
+      const source = await fetchSource(dependencyTarget, file.sourceKind, file.origin);
+      const prefixedOrigin = `${dependency.name}/${source.origin}`;
+      const prefixedTitle = `${dependency.name} ${source.title}`;
+      return createSourceWithTitle(source.sourceKind, prefixedOrigin, prefixedTitle, source.content);
+    }));
+  }));
+
+  return sources.flat().sort((left, right) => left.origin.localeCompare(right.origin));
+}
+
+export function describeCorpusDebug(target: ResolvedPackageTarget, sources: SearchSource[]): CorpusDebugMetadata {
+  const cacheEnabled = target.mode === 'npm' && isExactVersion(target.version);
+  return {
+    precedence: 'explicit_target_only',
+    targetMode: target.mode,
+    freshness: target.mode === 'local'
+      ? 'mutable_local_filesystem'
+      : cacheEnabled
+        ? 'immutable_published_version'
+        : 'mutable_published_range_or_tag',
+    cacheEnabled,
+    cacheReason: target.mode === 'local'
+      ? 'Local filesystem targets are mutable, so corpus and search caches stay disabled.'
+      : cacheEnabled
+        ? 'Exact published npm versions are immutable, so manifest and search caches are safe.'
+        : 'Non-exact npm versions may move, so corpus and search caches stay disabled.',
+    cachePaths: cacheEnabled
+      ? {
+          manifest: cachePath(target.package, target.version, 'sources-manifest.json'),
+          searchIndex: cachePath(target.package, target.version, 'search-index.json'),
+        }
+      : {},
+    packageRoot: target.mode === 'local' ? target.packageRoot : undefined,
+    sourceOrigins: sources.map((source) => source.origin),
   };
 }
 
@@ -259,9 +585,9 @@ export function selectTopLevelDocPaths(paths: string[]): string[] {
   )].sort((left, right) => left.localeCompare(right));
 }
 
-export async function discoverSourcesFromTarget(target: ResolvedPackageTarget): Promise<SearchSource[]> {
+export async function discoverSourcesFromTarget(target: ResolvedPackageTarget, options: DiscoverSourcesOptions = {}): Promise<SearchSource[]> {
   const canCache = target.mode === 'npm' && isExactVersion(target.version);
-  if (canCache) {
+  if (canCache && options.docsUrl === undefined) {
     const cached = await readManifestSources(target.package, target.version);
     if (cached !== null) {
       return cached;
@@ -269,17 +595,17 @@ export async function discoverSourcesFromTarget(target: ResolvedPackageTarget): 
   }
 
   const sources = target.mode === 'npm'
-    ? await discoverRemoteSources(target, canCache)
-    : await discoverLocalSources(target);
+    ? await discoverRemoteSources(target, canCache, options)
+    : await discoverLocalSources(target, options);
 
-  if (canCache) {
+  if (canCache && options.docsUrl === undefined) {
     await writeManifestSources(target.package, target.version, sources);
   }
 
   return sources;
 }
 
-async function discoverRemoteSources(target: RemotePackageTarget, canCache: boolean): Promise<SearchSource[]> {
+async function discoverRemoteSources(target: RemotePackageTarget, canCache: boolean, options: DiscoverSourcesOptions): Promise<SearchSource[]> {
   const readme = await fetchReadmeFromTarget(target);
   const [docPaths, docsPaths, topLevelDocPaths] = await Promise.all([
     fetchMetaFiles(target, 'doc', canCache),
@@ -287,18 +613,60 @@ async function discoverRemoteSources(target: RemotePackageTarget, canCache: bool
     fetchRootMetaFiles(target, canCache),
   ]);
   const packageDocOrigins = [...new Set([...docPaths, ...docsPaths])];
-  return [
+  const packageJson = await readPackageJsonFromTarget(target, canCache);
+  const [websiteSources, jsDocSources, wikiSources] = await Promise.all([
+    discoverWebsiteSourcesFromTarget(target, readme, canCache, options),
+    discoverJsDocSourcesFromRemoteTarget(target, canCache, packageJson),
+    discoverWikiSourcesFromTarget(target, canCache),
+  ]);
+  const sources = [
     createSource('readme', 'README.md', readme),
     ...(await Promise.all(packageDocOrigins.map((origin) => fetchSource(target, 'package_doc', origin)))),
     ...(await Promise.all(topLevelDocPaths.map((origin) => fetchSource(target, 'top_level_doc', origin)))),
+    ...jsDocSources,
+    ...wikiSources,
   ];
+  return [...sources, ...websiteSources];
 }
 
-async function discoverLocalSources(target: Extract<ResolvedPackageTarget, { mode: 'local' }>): Promise<SearchSource[]> {
+async function discoverLocalSources(target: Extract<ResolvedPackageTarget, { mode: 'local' }>, options: DiscoverSourcesOptions): Promise<SearchSource[]> {
   const files = await collectLocalDocFiles(target.packageRoot);
-  return Promise.all(files.map((file) => fetchSource(target, file.sourceKind, file.origin)));
+  const packageJson = await readPackageJsonFromTarget(target, false);
+  const [sources, jsDocSources, workspaceSources, wikiSources] = await Promise.all([
+    Promise.all(files.map((file) => fetchSource(target, file.sourceKind, file.origin))),
+    discoverJsDocSourcesFromLocalTarget(target, packageJson),
+    discoverWorkspaceDependencySources(target),
+    discoverWikiSourcesFromTarget(target, false),
+  ]);
+  const readme = findSourceByOrigin(sources, 'README.md')?.content;
+  if (readme === undefined) {
+    return [...sources, ...jsDocSources, ...workspaceSources, ...wikiSources];
+  }
+  return [...sources, ...jsDocSources, ...workspaceSources, ...wikiSources, ...(await discoverWebsiteSourcesFromTarget(target, readme, false, options))];
 }
 
 export async function discoverSources(pkg: string, version: string): Promise<SearchSource[]> {
   return discoverSourcesFromTarget({ mode: 'npm', package: pkg, version });
+}
+
+export async function getSourceContentFromTarget(target: ResolvedPackageTarget, origin: string, options: DiscoverSourcesOptions = {}): Promise<string> {
+  const normalizedOrigin = normalizeOrigin(origin);
+  const source = findSourceByOrigin(await discoverSourcesFromTarget(target, options), normalizedOrigin);
+  if (source !== undefined) {
+    return source.content;
+  }
+  if (!isWebsiteOrigin(normalizedOrigin)) {
+    return fetchMarkdownFileFromTarget(target, normalizedOrigin);
+  }
+  throw new Error(`Source not found: "${normalizedOrigin}"`);
+}
+
+export async function listSourcesFromTarget(target: ResolvedPackageTarget, options: DiscoverSourcesOptions = {}): Promise<ListSourcesResponse> {
+  const sources = await discoverSourcesFromTarget(target, options);
+  return {
+    package: target.package,
+    version: target.version,
+    sources: buildSourceCatalogEntries(sources),
+    debug: describeCorpusDebug(target, sources),
+  };
 }

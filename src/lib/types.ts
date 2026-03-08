@@ -15,7 +15,7 @@ export interface Toc {
   entries: TocEntry[];
 }
 
-export type SearchSourceKind = 'readme' | 'package_doc' | 'top_level_doc';
+export type SearchSourceKind = 'readme' | 'package_doc' | 'top_level_doc' | 'website_doc' | 'source_jsdoc' | 'wiki_doc';
 
 export interface SearchSource {
   sourceId: string;
@@ -23,6 +23,30 @@ export interface SearchSource {
   origin: string;
   title: string;
   content: string;
+}
+
+export interface SourceCatalogEntry {
+  sourceId: string;
+  sourceKind: SearchSourceKind;
+  origin: string;
+  title: string;
+  lineCount: number;
+}
+
+export type CorpusFreshness = 'immutable_published_version' | 'mutable_local_filesystem' | 'mutable_published_range_or_tag';
+
+export interface CorpusDebugMetadata {
+  precedence: 'explicit_target_only';
+  targetMode: 'npm' | 'local';
+  freshness: CorpusFreshness;
+  cacheEnabled: boolean;
+  cacheReason: string;
+  cachePaths: {
+    manifest?: string;
+    searchIndex?: string;
+  };
+  packageRoot?: string;
+  sourceOrigins: string[];
 }
 
 export interface SearchChunk {
@@ -45,9 +69,13 @@ export interface SearchDocsResult {
   score: number;
   startLine: number;
   endLine: number;
+  lineCount: number;
   preview: string;
   origin: string;
   topicId: string;
+  hasExamples: boolean;
+  exampleCount: number;
+  exampleLanguages: string[];
 }
 
 export interface SearchDocsResponse {
@@ -55,6 +83,7 @@ export interface SearchDocsResponse {
   version: string;
   query: string;
   results: SearchDocsResult[];
+  debug?: CorpusDebugMetadata;
 }
 
 export interface CodeExample {
@@ -76,9 +105,40 @@ export interface GetExamplesResponse {
   examples: CodeExample[];
 }
 
+export interface SearchExamplesResult {
+  sourceKind: SearchSourceKind;
+  sourceTitle: string;
+  path: string;
+  score: number;
+  startLine: number;
+  endLine: number;
+  lineCount: number;
+  preview: string;
+  origin: string;
+  topicId: string;
+  exampleCount: number;
+  exampleLanguages: string[];
+  examples: CodeExample[];
+}
+
+export interface SearchExamplesResponse {
+  package: string;
+  version: string;
+  query: string;
+  results: SearchExamplesResult[];
+  debug?: CorpusDebugMetadata;
+}
+
 export interface FindSymbolInDocsResponse {
   package: string;
   version: string;
   name: string;
   results: SearchDocsResult[];
+}
+
+export interface ListSourcesResponse {
+  package: string;
+  version: string;
+  sources: SourceCatalogEntry[];
+  debug: CorpusDebugMetadata;
 }

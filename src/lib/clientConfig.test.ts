@@ -1,9 +1,40 @@
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildConfigSnippet, buildConfiguredRoot, CLIENTS, configureClient, getSupportedAutoConfigClientIds, getSupportedAutoConfigClients, listClientEntries, prepareClientConfig, resolveClientConfigPath, resolveClient } from './clientConfig.js';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import {
+  buildClientInstallCommand,
+  buildConfigSnippet,
+  buildConfiguredRoot,
+  CLIENTS,
+  configureClient,
+  getSupportedAutoConfigClientIds,
+  getSupportedAutoConfigClients,
+  getSupportedSetupClientIds,
+  listClientEntries,
+  prepareClientConfig,
+  resolveClientConfigPath,
+  resolveClient,
+  setupClient,
+  type SpawnLike,
+} from './clientConfig.js';
+
+const makeSuccessSpawn = (): SpawnLike => (_cmd, _args, options) => {
+  class FakeChild extends EventEmitter {
+    readonly stdout = options.stdio === 'pipe' ? new PassThrough() : null;
+    readonly stderr = options.stdio === 'pipe' ? new PassThrough() : null;
+  }
+  const child = new FakeChild();
+  queueMicrotask(() => {
+    child.stdout?.end('');
+    child.stderr?.end('');
+    child.emit('close', 0, null);
+  });
+  return child;
+};
 
 function getClient(id: string) {
   const client = CLIENTS.find((entry) => entry.id === id);
@@ -68,6 +99,22 @@ describe('buildConfiguredRoot', () => {
   });
 });
 
+describe('buildClientInstallCommand', () => {
+  it('builds the claude code installer command', () => {
+    assert.deepEqual(buildClientInstallCommand(getClient('claude-code')), {
+      command: 'claude',
+      args: ['mcp', 'add', 'soup-chop', 'npx', '--', 'soup-chop', 'serve'],
+    });
+  });
+
+  it('builds a local-build claude code installer command', () => {
+    assert.deepEqual(buildClientInstallCommand(getClient('claude-code'), { cwd: '/tmp/workspace', localBuild: true }), {
+      command: 'claude',
+      args: ['mcp', 'add', 'soup-chop', 'node', '--', '/tmp/workspace/dist/index.js', 'serve'],
+    });
+  });
+});
+
 describe('getSupportedAutoConfigClients', () => {
   it('includes the implemented auto-config targets', () => {
     const ids = getSupportedAutoConfigClients().map((client) => client.id);
@@ -83,6 +130,11 @@ describe('getSupportedAutoConfigClients', () => {
     assert.ok(ids.includes('cursor'));
     assert.ok(ids.includes('vscode-copilot'));
     assert.ok(ids.includes('firebase-studio'));
+  });
+
+  it('exposes direct setup clients separately from file-based auto-config', () => {
+    const ids = getSupportedSetupClientIds();
+    assert.ok(ids.includes('claude-code'));
   });
 });
 
@@ -105,6 +157,13 @@ describe('listClientEntries', () => {
     assert.equal(cursor.mode, 'auto-config');
     assert.equal(cursor.defaultScope, 'global');
     assert.equal(cursor.displayPath, join(homedir(), '.cursor', 'mcp.json'));
+  });
+
+  it('shows cli-install clients with their installer command', () => {
+    const claudeCode = listClientEntries().find((entry) => entry.id === 'claude-code');
+    assert.ok(claudeCode);
+    assert.equal(claudeCode.mode, 'cli-install');
+    assert.equal(claudeCode.displayPath, 'claude mcp add soup-chop npx -- soup-chop serve');
   });
 
   it('keeps documented ui-managed clients visible', () => {
@@ -224,6 +283,100 @@ describe('prepareClientConfig', () => {
     } finally {
       await rm(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('McpUrlServer serialization', () => {
+  it('writes url-only entry for mcpServers format (cursor)', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'soup-chop-url-'));
+    try {
+      const server = { type: 'http' as const, url: 'https://example.com/mcp' };
+      const outcome = await setupClient('cursor', { name: 'my-server', scope: 'project', cwd: tempDir, server });
+      assert.equal(outcome.mode, 'auto-config');
+      if (outcome.mode === 'auto-config') {
+        const content = JSON.parse(await readFile(outcome.path, 'utf8')) as Record<string, unknown>;
+        const entry = (content['mcpServers'] as Record<string, unknown>)['my-server'];
+        assert.deepEqual(entry, { url: 'https://example.com/mcp' });
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes type+url entry for servers format (vscode-copilot)', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'soup-chop-url-vscode-'));
+    try {
+      const server = { type: 'http' as const, url: 'https://example.com/mcp' };
+      const outcome = await setupClient('vscode-copilot', { name: 'my-server', scope: 'project', cwd: tempDir, server });
+      assert.equal(outcome.mode, 'auto-config');
+      if (outcome.mode === 'auto-config') {
+        const content = JSON.parse(await readFile(outcome.path, 'utf8')) as Record<string, unknown>;
+        const entry = (content['servers'] as Record<string, unknown>)['my-server'];
+        assert.deepEqual(entry, { type: 'http', url: 'https://example.com/mcp' });
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('throws when a url server is used with claude-code cli-install', async () => {
+    const server = { type: 'http' as const, url: 'https://example.com/mcp' };
+    await assert.rejects(
+      setupClient('claude-code', { name: 'my-server', server, spawnImpl: makeSuccessSpawn() }),
+      /only supports stdio servers/,
+    );
+  });
+
+  it('omits type field from serialized stdio entry', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'soup-chop-stdio-type-'));
+    try {
+      const server = { type: 'stdio' as const, command: 'npx', args: ['my-server'] };
+      const outcome = await setupClient('cursor', { name: 'my-server', scope: 'project', cwd: tempDir, server });
+      assert.equal(outcome.mode, 'auto-config');
+      if (outcome.mode === 'auto-config') {
+        const content = JSON.parse(await readFile(outcome.path, 'utf8')) as Record<string, unknown>;
+        const entry = (content['mcpServers'] as Record<string, unknown>)['my-server'] as Record<string, unknown>;
+        assert.equal('type' in entry, false);
+        assert.equal(entry['command'], 'npx');
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('setupClient', () => {
+  it('dispatches to cli-install for claude-code and returns the command', async () => {
+    const server = { command: 'npx', args: ['soup-chop', 'serve'] };
+    const outcome = await setupClient('claude-code', { name: 'soup-chop', server, spawnImpl: makeSuccessSpawn() });
+    assert.equal(outcome.mode, 'cli-install');
+    if (outcome.mode === 'cli-install') {
+      assert.equal(outcome.command, 'claude');
+      assert.deepEqual(outcome.args, ['mcp', 'add', 'soup-chop', 'npx', '--', 'soup-chop', 'serve']);
+    }
+  });
+
+  it('dispatches to auto-config for file-based clients and writes the file', async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), 'soup-chop-setup-'));
+    try {
+      const server = { command: 'npx', args: ['soup-chop', 'serve'] };
+      const outcome = await setupClient('cursor', { name: 'my-server', scope: 'project', cwd: tempDir, server });
+      assert.equal(outcome.mode, 'auto-config');
+      if (outcome.mode === 'auto-config') {
+        assert.equal(outcome.path, join(tempDir, '.cursor', 'mcp.json'));
+        assert.equal(outcome.created, true);
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('throws for clients that are not automatically configurable', async () => {
+    const server = { command: 'npx', args: ['soup-chop', 'serve'] };
+    await assert.rejects(
+      setupClient('antigravity', { name: 'my-server', server }),
+      /not automatically configurable/,
+    );
   });
 });
 

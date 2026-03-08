@@ -1,4 +1,6 @@
 import { discoverSourcesFromTarget } from './discoverSources.js';
+import type { DiscoverSourcesOptions } from './discoverSources.js';
+import { extractExamplesFromContent } from './extractExamples.js';
 import { extractMarkdownChunks } from './extractChunks.js';
 import type { PackageTargetInput, ResolvedPackageTarget } from './packageTarget.js';
 import { resolvePackageTarget } from './packageTarget.js';
@@ -50,6 +52,14 @@ export function findSymbolInChunks(chunks: SearchChunk[], name: string, limit = 
         return null;
       }
       const score = scoreMatch(titleMatch, pathMatch, bodyMatch);
+      const topicId = buildTopicId(chunk.origin, chunk.path);
+      const examples = extractExamplesFromContent(chunk.content, {
+        origin: chunk.origin,
+        path: chunk.path,
+        startLine: chunk.startLine,
+        topicId,
+      });
+      const exampleLanguages = [...new Set(examples.flatMap((example) => example.language === null ? [] : [example.language]))];
       return {
         indexPosition,
         score,
@@ -62,7 +72,11 @@ export function findSymbolInChunks(chunks: SearchChunk[], name: string, limit = 
           sourceKind: chunk.sourceKind,
           sourceTitle: chunk.sourceTitle,
           startLine: chunk.startLine,
-          topicId: buildTopicId(chunk.origin, chunk.path),
+          topicId,
+          lineCount: chunk.endLine - chunk.startLine + 1,
+          hasExamples: examples.length > 0,
+          exampleCount: examples.length,
+          exampleLanguages,
         } satisfies SearchDocsResult,
       };
     })
@@ -88,15 +102,15 @@ export function findSymbolInChunks(chunks: SearchChunk[], name: string, limit = 
   }));
 }
 
-export async function findSymbolInDocsFromTarget(target: ResolvedPackageTarget, name: string, limit = 10): Promise<FindSymbolInDocsResponse> {
+export async function findSymbolInDocsFromTarget(target: ResolvedPackageTarget, name: string, limit = 10, options: DiscoverSourcesOptions = {}): Promise<FindSymbolInDocsResponse> {
   return {
     name,
     package: target.package,
-    results: findSymbolInChunks((await discoverSourcesFromTarget(target)).flatMap((source) => extractMarkdownChunks(source)), name, limit),
+    results: findSymbolInChunks((await discoverSourcesFromTarget(target, options)).flatMap((source) => extractMarkdownChunks(source)), name, limit),
     version: target.version,
   };
 }
 
 export async function findSymbolInDocsWithTarget(input: PackageTargetInput, name: string, limit = 10): Promise<FindSymbolInDocsResponse> {
-  return findSymbolInDocsFromTarget(await resolvePackageTarget(input), name, limit);
+  return findSymbolInDocsFromTarget(await resolvePackageTarget(input), name, limit, { docsUrl: input.docs_url });
 }

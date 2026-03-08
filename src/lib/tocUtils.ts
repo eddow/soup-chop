@@ -3,6 +3,22 @@ import { normalizeMarkdownOrigin } from './fetchReadme.js';
 import { extractToc } from './extractToc.js';
 import type { SearchSource, TocEntry } from './types.js';
 
+const STRUCTURED_README_TITLES = new Set([
+  'api',
+  'installation',
+  'usage',
+  'configuration',
+  'config',
+  'options',
+  'examples',
+  'migration',
+  'upgrading',
+  'changelog',
+  'faq',
+  'troubleshooting',
+  'contributing',
+]);
+
 export interface TopicSelection {
   origin: string;
   path: string;
@@ -62,6 +78,23 @@ export function resolveTopicSelection(path?: string, origin?: string, topicId?: 
   return { origin: normalizedOrigin, path, topicId: buildTopicId(normalizedOrigin, path) };
 }
 
+export function buildSyntheticReadmeEntries(markdown: string, origin: string): TocEntry[] {
+  const normalizedOrigin = normalizeMarkdownOrigin(origin);
+  if (normalizedOrigin !== 'README.md') {
+    return [];
+  }
+
+  return extractToc(markdown)
+    .filter((entry) => entry.depth >= 2 && STRUCTURED_README_TITLES.has(entry.title.trim().toLowerCase()))
+    .filter((entry, index, entries) => entries.findIndex((candidate) => candidate.title.trim().toLowerCase() === entry.title.trim().toLowerCase()) === index)
+    .map((entry) => ({
+      ...entry,
+      path: entry.title,
+      origin: normalizedOrigin,
+      topicId: buildTopicId(normalizedOrigin, entry.title),
+    }));
+}
+
 export function buildDocumentTocEntries(markdown: string, origin = 'README.md', title = posix.basename(normalizeMarkdownOrigin(origin))): TocEntry[] {
   const normalizedOrigin = normalizeMarkdownOrigin(origin);
   const entries = extractToc(markdown);
@@ -77,11 +110,14 @@ export function buildDocumentTocEntries(markdown: string, origin = 'README.md', 
     }];
   }
 
-  return entries.map((entry) => ({
-    ...entry,
-    origin: normalizedOrigin,
-    topicId: buildTopicId(normalizedOrigin, entry.path),
-  }));
+  return [
+    ...entries.map((entry) => ({
+      ...entry,
+      origin: normalizedOrigin,
+      topicId: buildTopicId(normalizedOrigin, entry.path),
+    })),
+    ...buildSyntheticReadmeEntries(markdown, normalizedOrigin),
+  ];
 }
 
 export function buildPackageTocEntries(sources: SearchSource[]): TocEntry[] {
@@ -108,6 +144,7 @@ export function buildPackageTocEntries(sources: SearchSource[]): TocEntry[] {
         origin: source.origin,
         topicId: buildTopicId(source.origin, entry.path),
       })),
+      ...buildSyntheticReadmeEntries(source.content, source.origin),
     ];
   });
 }

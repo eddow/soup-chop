@@ -1,21 +1,36 @@
 {
   "name": "soup-chop",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "A JIT Documentation Proxy for the Model Context Protocol",
   "repository": {
     "type": "git",
     "url": "https://github.com/eddow/soup-chop"
   },
   "type": "module",
-  "main": "dist/index.js",
+  "main": "dist/lib/index.js",
+  "types": "dist/lib/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/lib/index.d.ts",
+      "import": "./dist/lib/index.js",
+      "require": "./dist/lib/index.cjs"
+    },
+    "./cli": "./dist/index.js"
+  },
   "bin": {
     "soup-chop": "dist/index.js"
   },
   "files": [
-    "dist"
+    "dist/index.js",
+    "dist/lib/index.js",
+    "dist/lib/index.js.map",
+    "dist/lib/index.cjs",
+    "dist/lib/index.cjs.map",
+    "dist/lib/index.d.ts"
   ],
   "scripts": {
-    "build": "npm run typecheck && node esbuild.config.mjs",
+    "build": "npm run typecheck && node esbuild.config.mjs && npm run build:lib",
+    "build:lib": "rollup -c rollup.lib.mjs",
     "build:test": "tsc -p tsconfig.test.json",
     "watch": "node esbuild.config.mjs --watch",
     "start": "node dist/index.js",
@@ -30,7 +45,13 @@
     "model-context-protocol",
     "documentation",
     "npm",
-    "jit"
+    "jit",
+    "ai-agent",
+    "agent-tools",
+    "llm-tools",
+    "markdown-processing",
+    "llm-friendly",
+    "agent-compatible"
   ],
   "author": "fmdm",
   "license": "MIT",
@@ -39,12 +60,18 @@
     "env-paths": "^3.0.0",
     "node-fetch": "^3.3.2",
     "remark-parse": "^11.0.0",
+    "turndown": "^7.2.2",
     "unified": "^11.0.4",
     "zod": "^3.23.0"
   },
   "devDependencies": {
+    "@rollup/plugin-node-resolve": "^16.0.3",
     "@types/node": "^20.0.0",
+    "@types/turndown": "^5.0.6",
     "esbuild": "^0.25.12",
+    "rollup": "^4.59.0",
+    "rollup-plugin-dts": "^6.3.0",
+    "rollup-plugin-typescript2": "^0.36.0",
     "typescript": "^5.4.0"
   }
 }

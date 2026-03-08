@@ -11,11 +11,14 @@ const external = [
   ...Object.keys(packageJson.dependencies ?? {}),
 ];
 
-rmSync('dist', { force: true, recursive: true });
+rmSync('dist/index.js', { force: true });
 mkdirSync('dist', { recursive: true });
 
 const buildOptions = {
   bundle: true,
+  define: {
+    SOUP_CHOP_VERSION: JSON.stringify(packageJson.version),
+  },
   entryPoints: ['src/index.ts'],
   external,
   format: 'esm',

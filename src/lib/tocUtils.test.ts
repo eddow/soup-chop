@@ -165,6 +165,15 @@ describe('buildPackageTocEntries', () => {
         topicId: 'README.md#Introduction/Installation',
       },
       {
+        depth: 2,
+        title: 'Installation',
+        path: 'Installation',
+        startLine: 4,
+        endLine: 5,
+        origin: 'README.md',
+        topicId: 'README.md#Installation',
+      },
+      {
         depth: 0,
         title: 'faq.md',
         path: 'docs/faq.md',

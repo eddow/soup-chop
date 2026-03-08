@@ -9,6 +9,7 @@ interface PackageJsonLike {
 }
 
 export interface PackageTargetInput {
+  docs_url?: string;
   package?: string;
   version?: string;
   local_path?: string;
@@ -26,6 +27,7 @@ export interface LocalPackageTarget {
   package: string;
   version: string;
   packageRoot: string;
+  workspaceRoot?: string;
 }
 
 export type ResolvedPackageTarget = RemotePackageTarget | LocalPackageTarget;
@@ -44,7 +46,7 @@ async function readPackageJson(packageRoot: string): Promise<PackageJsonLike> {
   return JSON.parse(raw) as PackageJsonLike;
 }
 
-async function readLocalPackageTarget(packageRoot: string, input: PackageTargetInput): Promise<LocalPackageTarget> {
+async function readLocalPackageTarget(packageRoot: string, input: PackageTargetInput, workspaceRoot?: string): Promise<LocalPackageTarget> {
   const metadata = await readPackageJson(packageRoot);
   const packageName = isNonEmptyString(metadata.name) ? metadata.name : input.package ?? basename(packageRoot);
   const version = isNonEmptyString(metadata.version) ? metadata.version : 'local';
@@ -62,6 +64,7 @@ async function readLocalPackageTarget(packageRoot: string, input: PackageTargetI
     package: packageName,
     version,
     packageRoot,
+    ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
   };
 }
 
@@ -127,7 +130,7 @@ export async function resolvePackageTarget(input: PackageTargetInput): Promise<R
     if (matches.length > 1) {
       throw new Error(`Found multiple workspace packages named "${input.package}": ${matches.join(', ')}`);
     }
-    return readLocalPackageTarget(matches[0], input);
+    return readLocalPackageTarget(matches[0], input, workspaceRoot);
   }
 
   if (!hasPackage || !hasVersion) {

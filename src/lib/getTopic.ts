@@ -1,4 +1,5 @@
 import { extractToc } from './extractToc.js';
+import { buildSyntheticReadmeEntries } from './tocUtils.js';
 import type { TocEntry } from './types.js';
 
 export function getTopic(markdown: string, path: string, documentPath?: string): string {
@@ -6,7 +7,10 @@ export function getTopic(markdown: string, path: string, documentPath?: string):
     return markdown.trim();
   }
 
-  const entries = extractToc(markdown);
+  const entries = [
+    ...extractToc(markdown),
+    ...buildSyntheticReadmeEntries(markdown, documentPath ?? 'README.md'),
+  ];
   const entry = entries.find((e) => e.path === path);
 
   if (!entry) {
