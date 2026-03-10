@@ -131,6 +131,40 @@ describe('searchIndex', () => {
     assert.deepEqual(results.map((result) => result.origin), ['docs/a.md', 'docs/b.md']);
   });
 
+  it('prefers higher-authority website discovery provenance for equal-relevance results', () => {
+    const equalWebsiteChunks: SearchChunk[] = [
+      {
+        chunkId: 'a',
+        sourceId: 'a',
+        sourceKind: 'website_doc',
+        sourceTitle: 'API',
+        origin: 'website/docs.example.dev/api',
+        title: 'Button',
+        path: 'Components/Button',
+        startLine: 1,
+        endLine: 2,
+        content: 'Install the button component.',
+        discoveryMethod: 'derived_pages',
+      },
+      {
+        chunkId: 'b',
+        sourceId: 'b',
+        sourceKind: 'website_doc',
+        sourceTitle: 'API',
+        origin: 'website/ui.example.dev/docs/button',
+        title: 'Button',
+        path: 'Components/Button',
+        startLine: 1,
+        endLine: 2,
+        content: 'Install the button component.',
+        discoveryMethod: 'readme_link',
+      },
+    ];
+
+    const results = searchIndex(buildSearchIndex(equalWebsiteChunks), 'button component', 2);
+    assert.deepEqual(results.map((result) => result.origin), ['website/ui.example.dev/docs/button', 'website/docs.example.dev/api']);
+  });
+
   it('returns an empty result set for stopword-only queries', () => {
     assert.deepEqual(searchIndex(buildSearchIndex(CHUNKS), 'the and of', 5), []);
   });

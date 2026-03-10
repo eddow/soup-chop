@@ -8,11 +8,11 @@ import type { PackageTargetInput, ResolvedPackageTarget } from './packageTarget.
 import { resolvePackageTarget } from './packageTarget.js';
 import { stemPorter } from './stemmer.js';
 import { buildTopicId } from './tocUtils.js';
-import type { SearchChunk, SearchDocsResponse, SearchDocsResult, SearchExamplesResponse, SearchExamplesResult } from './types.js';
+import type { DiscoveryMethod, SearchChunk, SearchDocsResponse, SearchDocsResult, SearchExamplesResponse, SearchExamplesResult } from './types.js';
 
 const STOPWORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'how', 'in', 'is', 'it', 'of', 'on', 'or', 'that', 'the', 'to', 'with']);
 const FIELD_WEIGHTS = { title: 5, path: 3, body: 1 } as const;
-const SEARCH_INDEX_VERSION = 4;
+const SEARCH_INDEX_VERSION = 5;
 
 interface SerializedIndexedChunk {
   chunk: SearchChunk;
@@ -222,6 +222,21 @@ function buildExampleMetadata(chunk: SearchChunk) {
   };
 }
 
+function discoveryMethodScore(discoveryMethod?: DiscoveryMethod): number {
+  switch (discoveryMethod) {
+    case 'explicit':
+      return 0.3;
+    case 'readme_link':
+      return 0.2;
+    case 'homepage':
+      return 0.1;
+    case 'derived_pages':
+      return 0;
+    default:
+      return 0;
+  }
+}
+
 function rankIndexEntries(index: SearchIndex, query: string): RankedChunkEntry[] {
   const queryTokens = [...new Set(tokenize(query))];
   if (queryTokens.length === 0) {
@@ -266,6 +281,8 @@ function rankIndexEntries(index: SearchIndex, query: string): RankedChunkEntry[]
           score += 1.5;
         }
       }
+
+      score += discoveryMethodScore(entry.chunk.discoveryMethod);
 
       return {
         chunk: entry.chunk,

@@ -1,18 +1,19 @@
 import { readdir } from 'node:fs/promises';
 import { basename, posix, relative, resolve } from 'node:path';
 import { cachePath, readCached, writeCache } from './cache.js';
-import { crawlDocsSite, detectDocsUrl, detectPagesUrl, isWebsiteOrigin } from './fetchWebsite.js';
+import { collectDocsCandidates, crawlDocsSite, isWebsiteOrigin, probeDocsCandidates } from './fetchWebsite.js';
 import { extractJsDocFromContent } from './extractJsDoc.js';
 import { discoverSourceCodeFetcher, type SourceFile } from './fetchSourceCode.js';
 import { fetchMarkdownFileFromTarget, fetchReadmeFromTarget } from './fetchReadme.js';
 import { isExactVersion } from './isExactVersion.js';
 import type { RemotePackageTarget, ResolvedPackageTarget } from './packageTarget.js';
-import type { CorpusDebugMetadata, ListSourcesResponse, SearchSource, SearchSourceKind, SourceCatalogEntry } from './types.js';
+import type { CorpusDebugMetadata, DiscoveryMethod, ListSourcesResponse, SearchSource, SearchSourceKind, SourceCatalogEntry } from './types.js';
 
 const UNPKG_BASE = 'https://unpkg.com';
-const SOURCE_MANIFEST_VERSION = 3;
+const SOURCE_MANIFEST_VERSION = 4;
 const TOP_LEVEL_DOC_ALLOWLIST = new Set(['API.MD', 'FAQ.MD', 'MIGRATING.MD', 'UPGRADING.MD', 'CHANGELOG.MD', 'CONTRIBUTING.MD']);
 const LOCAL_TS_DIR_EXCLUDES = new Set(['.git', '.windsurf', 'coverage', 'dist', 'dist-test', 'node_modules', 'sandbox']);
+const MAX_WEBSITE_CANDIDATES = 2;
 
 interface PackageJsonLike {
   name?: unknown;
@@ -32,6 +33,7 @@ interface CachedSourceManifestEntry {
   origin: string;
   title: string;
   cacheFile: string;
+  discoveryMethod?: DiscoveryMethod;
 }
 
 interface CachedSourceManifest {
@@ -85,7 +87,7 @@ function createSourceId(origin: string): string {
   return normalizeOrigin(origin).replace(/[^a-zA-Z0-9]+/g, '__').replace(/^__+|__+$/g, '').toLowerCase();
 }
 
-function createSource(sourceKind: SearchSourceKind, origin: string, content: string): SearchSource {
+function createSource(sourceKind: SearchSourceKind, origin: string, content: string, discoveryMethod?: DiscoveryMethod): SearchSource {
   const normalized = normalizeOrigin(origin);
   return {
     sourceId: createSourceId(normalized),
@@ -93,15 +95,16 @@ function createSource(sourceKind: SearchSourceKind, origin: string, content: str
     origin: normalized,
     title: posix.basename(normalized),
     content,
+    discoveryMethod,
   };
 }
 
 function mapSourceKind(source: SearchSource, sourceKind: SearchSourceKind, originPrefix?: string): SearchSource {
   const origin = originPrefix === undefined ? source.origin : `${originPrefix}/${source.origin}`;
-  return createSourceWithTitle(sourceKind, origin, source.title, source.content);
+  return createSourceWithTitle(sourceKind, origin, source.title, source.content, source.discoveryMethod);
 }
 
-function createSourceWithTitle(sourceKind: SearchSourceKind, origin: string, title: string, content: string): SearchSource {
+function createSourceWithTitle(sourceKind: SearchSourceKind, origin: string, title: string, content: string, discoveryMethod?: DiscoveryMethod): SearchSource {
   const normalized = normalizeOrigin(origin);
   return {
     sourceId: createSourceId(normalized),
@@ -109,6 +112,7 @@ function createSourceWithTitle(sourceKind: SearchSourceKind, origin: string, tit
     origin: normalized,
     title,
     content,
+    discoveryMethod,
   };
 }
 
@@ -117,19 +121,68 @@ function countLines(content: string): number {
 }
 
 async function discoverWebsiteSources(readme: string, options: DiscoverSourcesOptions = {}): Promise<SearchSource[]> {
-  const docsUrl = options.docsUrl ?? detectDocsUrl(readme);
-  if (docsUrl === undefined || docsUrl === null) {
+  const candidates = await probeDocsCandidates(collectDocsCandidates({}, readme, options.docsUrl));
+  if (candidates.length === 0) {
     return [];
   }
-  return crawlDocsSite(docsUrl);
+  return discoverWebsiteSourcesFromCandidates(candidates);
 }
 
 async function discoverWebsiteSourcesFromTarget(target: ResolvedPackageTarget, readme: string, canCache: boolean, options: DiscoverSourcesOptions = {}): Promise<SearchSource[]> {
-  const docsUrl = await detectResolvedDocsUrl(target, readme, canCache, options.docsUrl);
-  if (docsUrl === null) {
+  const packageJson = await readPackageJsonFromTarget(target, canCache);
+  const candidates = await probeDocsCandidates(collectDocsCandidates(packageJson, readme, options.docsUrl));
+  if (candidates.length === 0) {
     return [];
   }
-  return crawlDocsSite(docsUrl);
+  return discoverWebsiteSourcesFromCandidates(candidates);
+}
+
+async function discoverWebsiteSourcesFromCandidates(candidates: Array<{ url: string; discoveryMethod: DiscoveryMethod }>): Promise<SearchSource[]> {
+  const crawled = await Promise.all(candidates
+    .slice(0, MAX_WEBSITE_CANDIDATES)
+    .map(async (candidate) => {
+      try {
+        const sources = await crawlDocsSite(candidate.url);
+        return sources.map((source) => ({ ...source, discoveryMethod: candidate.discoveryMethod } satisfies SearchSource));
+      } catch {
+        return [] as SearchSource[];
+      }
+    }));
+
+  return dedupeWebsiteSources(crawled.flat());
+}
+
+function dedupeWebsiteSources(sources: SearchSource[]): SearchSource[] {
+  const deduped = new Map<string, SearchSource>();
+  for (const source of sources) {
+    const key = source.content.replace(/\s+/g, ' ').trim();
+    if (key.length === 0) {
+      continue;
+    }
+    const existing = deduped.get(key);
+    if (existing === undefined || compareDiscoveryMethod(existing.discoveryMethod, source.discoveryMethod) > 0) {
+      deduped.set(key, source);
+    }
+  }
+  return [...deduped.values()].sort((left, right) => left.origin.localeCompare(right.origin));
+}
+
+function compareDiscoveryMethod(left?: DiscoveryMethod, right?: DiscoveryMethod): number {
+  const rank = (value?: DiscoveryMethod): number => {
+    switch (value) {
+      case 'explicit':
+        return 0;
+      case 'readme_link':
+        return 1;
+      case 'homepage':
+        return 2;
+      case 'derived_pages':
+        return 3;
+      default:
+        return 4;
+    }
+  };
+  return rank(left) - rank(right);
 }
 
 async function discoverWikiSourcesFromTarget(target: ResolvedPackageTarget, canCache: boolean): Promise<SearchSource[]> {
@@ -228,20 +281,6 @@ async function readPackageJsonFromTarget(target: ResolvedPackageTarget, canCache
   return isPackageJsonLike(parsed) ? parsed : {};
 }
 
-async function detectResolvedDocsUrl(target: ResolvedPackageTarget, readme: string, canCache: boolean, explicitDocsUrl?: string): Promise<string | null> {
-  if (explicitDocsUrl !== undefined) {
-    return explicitDocsUrl;
-  }
-
-  const packageJson = await readPackageJsonFromTarget(target, canCache);
-  const pagesUrl = detectPagesUrl(packageJson);
-  if (pagesUrl !== null) {
-    return pagesUrl;
-  }
-
-  return detectDocsUrl(readme);
-}
-
 async function discoverJsDocSourcesFromTarget(
   target: ResolvedPackageTarget,
   packageJson: PackageJsonLike,
@@ -295,6 +334,7 @@ export function buildSourceCatalogEntries(sources: SearchSource[]): SourceCatalo
     origin: source.origin,
     title: source.title,
     lineCount: countLines(source.content),
+    discoveryMethod: source.discoveryMethod,
   }));
 }
 
@@ -426,11 +466,20 @@ async function readManifestSources(pkg: string, version: string): Promise<Search
         origin: entry.origin,
         title: entry.title,
         content,
+        discoveryMethod: entry.discoveryMethod,
       } satisfies SearchSource;
     }),
   );
 
-  return sources.every(isSearchSource) ? sources : null;
+  const resolvedSources: SearchSource[] = [];
+  for (const source of sources) {
+    if (source === null) {
+      return null;
+    }
+    resolvedSources.push(source);
+  }
+
+  return resolvedSources;
 }
 
 async function writeManifestSources(pkg: string, version: string, sources: SearchSource[]): Promise<void> {
@@ -446,6 +495,7 @@ async function writeManifestSources(pkg: string, version: string, sources: Searc
       origin: source.origin,
       title: source.title,
       cacheFile: cacheFileForOrigin(source.origin),
+      discoveryMethod: source.discoveryMethod,
     })),
   };
 

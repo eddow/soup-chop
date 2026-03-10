@@ -1,4 +1,15 @@
-# Next: 1.0.4
+# 1.0.5
+
+## Bug Fixes
+
+- website-source discovery no longer locks onto a single inferred docs URL, so packages with broken fallback sites or multiple candidate docs websites now degrade gracefully and keep the best reachable docs sources
+
+## Improvements
+
+- added multi-candidate website source coverage with provenance-aware discovery across explicit `docs_url`, README-linked docs sites, package homepage docs sites, and derived GitHub Pages / GitLab Pages targets
+- website crawling now probes and validates candidate docs sites before full crawl, deduplicates equivalent pages across multiple crawled websites, and carries discovery provenance into source listing and search ranking
+
+# 1.0.4
 
 ## Features
 

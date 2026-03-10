@@ -15,6 +15,8 @@ export interface Toc {
   entries: TocEntry[];
 }
 
+export type DiscoveryMethod = 'explicit' | 'readme_link' | 'homepage' | 'derived_pages';
+
 export type SearchSourceKind = 'readme' | 'package_doc' | 'top_level_doc' | 'website_doc' | 'source_jsdoc' | 'wiki_doc';
 
 export interface SearchSource {
@@ -23,6 +25,7 @@ export interface SearchSource {
   origin: string;
   title: string;
   content: string;
+  discoveryMethod?: DiscoveryMethod;
 }
 
 export interface SourceCatalogEntry {
@@ -31,6 +34,7 @@ export interface SourceCatalogEntry {
   origin: string;
   title: string;
   lineCount: number;
+  discoveryMethod?: DiscoveryMethod;
 }
 
 export type CorpusFreshness = 'immutable_published_version' | 'mutable_local_filesystem' | 'mutable_published_range_or_tag';
@@ -60,6 +64,7 @@ export interface SearchChunk {
   startLine: number;
   endLine: number;
   content: string;
+  discoveryMethod?: DiscoveryMethod;
 }
 
 export interface SearchDocsResult {

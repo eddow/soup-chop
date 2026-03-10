@@ -21,6 +21,7 @@ export function extractMarkdownChunks(source: SearchSource): SearchChunk[] {
       startLine: 1,
       endLine: totalLines,
       content,
+      discoveryMethod: source.discoveryMethod,
     }];
   }
 
@@ -35,5 +36,6 @@ export function extractMarkdownChunks(source: SearchSource): SearchChunk[] {
     startLine: entry.startLine,
     endLine: entry.endLine,
     content: sliceLines(source.content, entry),
+    discoveryMethod: source.discoveryMethod,
   }));
 }

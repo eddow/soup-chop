@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import TurndownService from 'turndown';
-import type { SearchSource } from './types.js';
+import type { DiscoveryMethod, SearchSource } from './types.js';
 
 const DEFAULT_MAX_WEBSITE_PAGES = 50;
 const WEBSITE_ORIGIN_PREFIX = 'website/';
@@ -8,6 +8,19 @@ const DOCS_PATH_HINTS = ['/docs', '/documentation', '/guide', '/guides', '/api',
 const DOC_LABEL_PATTERN = /\b(docs?|documentation|guide|guides|api|reference|learn|tutorial|get started)\b/i;
 const EXCLUDED_DOC_HOST_PATTERN = /(^|\.)(github\.com|npmjs\.com|www\.npmjs\.com|unpkg\.com)$/i;
 const EXCLUDED_FILE_EXTENSION_PATTERN = /\.(?:png|jpe?g|gif|svg|webp|ico|pdf|zip|gz|tgz|woff2?|ttf|eot|mp4|webm|mov|mp3|wav)$/i;
+
+function discoveryMethodRank(discoveryMethod: DiscoveryMethod): number {
+  switch (discoveryMethod) {
+    case 'explicit':
+      return 0;
+    case 'readme_link':
+      return 1;
+    case 'homepage':
+      return 2;
+    case 'derived_pages':
+      return 3;
+  }
+}
 
 const turndown = new TurndownService({
   bulletListMarker: '-',
@@ -22,9 +35,19 @@ export interface CrawlDocsSiteOptions {
   maxPages?: number;
 }
 
+export interface ProbeDocsCandidateOptions {
+  fetchImpl?: typeof fetch;
+}
+
 interface MarkdownLinkCandidate {
   label: string;
   url: string;
+}
+
+export interface DocsCandidate {
+  url: string;
+  discoveryMethod: DiscoveryMethod;
+  score: number;
 }
 
 interface PackageJsonLike {
@@ -90,8 +113,42 @@ function extractMarkdownLinks(markdown: string): MarkdownLinkCandidate[] {
   return links;
 }
 
-export function detectDocsUrl(readmeContent: string): string | null {
-  const best = extractMarkdownLinks(readmeContent)
+function createDocsCandidate(url: string, discoveryMethod: DiscoveryMethod, score: number): DocsCandidate {
+  return {
+    url,
+    discoveryMethod,
+    score,
+  };
+}
+
+function dedupeDocsCandidates(candidates: DocsCandidate[]): DocsCandidate[] {
+  const deduped = new Map<string, DocsCandidate>();
+  for (const candidate of candidates) {
+    const existing = deduped.get(candidate.url);
+    if (
+      existing === undefined
+      || discoveryMethodRank(candidate.discoveryMethod) < discoveryMethodRank(existing.discoveryMethod)
+      || (
+        discoveryMethodRank(candidate.discoveryMethod) === discoveryMethodRank(existing.discoveryMethod)
+        && candidate.score > existing.score
+      )
+    ) {
+      deduped.set(candidate.url, candidate);
+    }
+  }
+  return [...deduped.values()].sort((left, right) => {
+    if (right.score !== left.score) {
+      return right.score - left.score;
+    }
+    if (left.discoveryMethod !== right.discoveryMethod) {
+      return discoveryMethodRank(left.discoveryMethod) - discoveryMethodRank(right.discoveryMethod);
+    }
+    return left.url.localeCompare(right.url);
+  });
+}
+
+export function detectDocsUrls(readmeContent: string): DocsCandidate[] {
+  return dedupeDocsCandidates(extractMarkdownLinks(readmeContent)
     .filter((candidate) => {
       try {
         const url = new URL(candidate.url);
@@ -102,18 +159,17 @@ export function detectDocsUrl(readmeContent: string): string | null {
     })
     .map((candidate) => ({ candidate, score: scoreDocsCandidate(candidate) }))
     .filter((entry) => entry.score > 0)
-    .sort((left, right) => {
-      if (right.score !== left.score) {
-        return right.score - left.score;
-      }
-      return left.candidate.url.localeCompare(right.candidate.url);
-    })[0];
+    .map((entry) => createDocsCandidate(normalizeUrl(new URL(entry.candidate.url)), 'readme_link', entry.score)));
+}
+
+export function detectDocsUrl(readmeContent: string): string | null {
+  const best = detectDocsUrls(readmeContent)[0];
 
   if (best === undefined) {
     return null;
   }
 
-  return normalizeUrl(new URL(best.candidate.url));
+  return best.url;
 }
 
 function readRepositoryUrl(repository: unknown): string | null {
@@ -175,6 +231,55 @@ export function detectPagesUrl(packageJson: PackageJsonLike): string | null {
     return `https://${owner}.gitlab.io/${repo}/`;
   }
   return null;
+}
+
+function scoreHomepageCandidate(homepage: URL): number {
+  const host = homepage.hostname.toLowerCase();
+  const path = normalizePathname(homepage.pathname).toLowerCase();
+  let score = homepage.protocol === 'https:' ? 1 : 0;
+  if (DOC_LABEL_PATTERN.test(path)) {
+    score += 6;
+  }
+  if (DOCS_PATH_HINTS.some((hint) => path === hint || path.startsWith(`${hint}/`))) {
+    score += 3;
+  }
+  if (EXCLUDED_DOC_HOST_PATTERN.test(host)) {
+    score -= 10;
+  }
+  return score;
+}
+
+export function collectDocsCandidates(packageJson: PackageJsonLike, readmeContent: string, explicitDocsUrl?: string): DocsCandidate[] {
+  const candidates: DocsCandidate[] = [];
+
+  if (explicitDocsUrl !== undefined) {
+    try {
+      candidates.push(createDocsCandidate(normalizeUrl(new URL(explicitDocsUrl)), 'explicit', 100));
+    } catch {
+    }
+  }
+
+  candidates.push(...detectDocsUrls(readmeContent));
+
+  if (typeof packageJson.homepage === 'string' && packageJson.homepage.trim().length > 0) {
+    try {
+      const homepage = new URL(packageJson.homepage.trim());
+      if (!/\.github\.io$/i.test(homepage.hostname) && !/\.gitlab\.io$/i.test(homepage.hostname)) {
+        const score = scoreHomepageCandidate(homepage);
+        if (score > 0) {
+          candidates.push(createDocsCandidate(normalizeUrl(homepage), 'homepage', score));
+        }
+      }
+    } catch {
+    }
+  }
+
+  const pagesUrl = detectPagesUrl(packageJson);
+  if (pagesUrl !== null) {
+    candidates.push(createDocsCandidate(pagesUrl, 'derived_pages', 1));
+  }
+
+  return dedupeDocsCandidates(candidates);
 }
 
 export function isLikelySpaShell(html: string): boolean {
@@ -308,9 +413,10 @@ async function fetchHtmlPage(fetchImpl: typeof fetch, url: string): Promise<{ ht
   if (!/text\/html|application\/xhtml\+xml/i.test(contentType)) {
     return null;
   }
+  const responseUrl = response.url.length > 0 ? response.url : url;
   return {
     html: await response.text(),
-    pageUrl: new URL(url),
+    pageUrl: new URL(responseUrl),
   };
 }
 
@@ -406,6 +512,52 @@ async function discoverStructuredRouteUrls(fetchImpl: typeof fetch, initialUrl: 
   return [];
 }
 
+export async function probeDocsCandidate(candidate: DocsCandidate, options: ProbeDocsCandidateOptions = {}): Promise<DocsCandidate | null> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const page = await fetchHtmlPage(fetchImpl, candidate.url);
+  if (page === null) {
+    return null;
+  }
+
+  const structuredRouteUrls = await discoverStructuredRouteUrls(fetchImpl, page.pageUrl, page.html);
+  if (isLikelySpaShell(page.html) && structuredRouteUrls.length === 0) {
+    return null;
+  }
+
+  const links = extractHtmlLinks(page.html, page.pageUrl);
+  const docsPrefix = deriveDocsPrefix(page.pageUrl, links);
+  const docsScopedLinks = links.filter((link) => matchesDocsScope(link, page.pageUrl, docsPrefix));
+  const markdown = convertHtmlToMarkdown(page.html).replace(/\s+/g, ' ').trim();
+
+  let score = candidate.score;
+  if (structuredRouteUrls.length > 0) {
+    score += 6;
+  }
+  if (docsScopedLinks.length > 0) {
+    score += 4;
+  }
+  if (markdown.length >= 200) {
+    score += 2;
+  }
+
+  return {
+    ...candidate,
+    url: normalizeUrl(page.pageUrl),
+    score,
+  };
+}
+
+export async function probeDocsCandidates(candidates: DocsCandidate[], options: ProbeDocsCandidateOptions = {}): Promise<DocsCandidate[]> {
+  const probed = await Promise.all(candidates.map(async (candidate) => {
+    try {
+      return await probeDocsCandidate(candidate, options);
+    } catch {
+      return null;
+    }
+  }));
+  return dedupeDocsCandidates(probed.filter((candidate): candidate is DocsCandidate => candidate !== null));
+}
+
 export async function crawlDocsSite(entryUrl: string, options: CrawlDocsSiteOptions = {}): Promise<SearchSource[]> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const maxPages = options.maxPages ?? DEFAULT_MAX_WEBSITE_PAGES;
@@ -465,7 +617,6 @@ export async function crawlDocsSite(entryUrl: string, options: CrawlDocsSiteOpti
     }
     visited.add(current);
 
-    const currentUrl = new URL(current);
     const page = await fetchHtmlPage(fetchImpl, current);
     if (page === null) {
       if (sources.length === 0) {
@@ -475,7 +626,7 @@ export async function crawlDocsSite(entryUrl: string, options: CrawlDocsSiteOpti
     }
 
     const html = page.html;
-    const links = extractHtmlLinks(html, currentUrl);
+    const links = extractHtmlLinks(html, page.pageUrl);
     docsPrefix ??= deriveDocsPrefix(initialUrl, links);
 
     for (const link of links) {
@@ -491,11 +642,11 @@ export async function crawlDocsSite(entryUrl: string, options: CrawlDocsSiteOpti
       }
     }
 
-    if (!matchesDocsScope(currentUrl, initialUrl, docsPrefix)) {
+    if (!matchesDocsScope(page.pageUrl, initialUrl, docsPrefix)) {
       continue;
     }
 
-    const source = createWebsiteSource(html, currentUrl);
+    const source = createWebsiteSource(html, page.pageUrl);
     if (source === null) {
       continue;
     }
